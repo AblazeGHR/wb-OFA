@@ -1,0 +1,268 @@
+"""账号库：CRUD、唯一键、加密凭据、对外 DTO。
+
+不变式：
+- 唯一键 `(variant, uid_hash)`，`uid_hash = sha256("variant:uid")`；明文 uid 不落库。
+- 凭据只以 DPAPI 密文存在 `account_secrets.cipher`，entropy 绑定 `account_id`。
+- 任何返回给 API/CLI 的结构都走 `public_account()`，那里根本没有 token 字段。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from typing import Any
+
+from ..config import Settings
+from ..db import Database
+from ..ids import now_iso, new_id, seconds_since
+from ..security import dpapi
+from ..security.redact import mask_uid, scrub
+
+log = logging.getLogger(__name__)
+
+SECRET_FORMAT = 'json-v1'
+
+_ACCOUNT_COLUMNS = (
+    'id, variant, nickname, uid_hash, uid_masked, enterprise_id, status, token_expires_at,'
+    ' last_checkin_at, credits_remaining, credits_capacity, credits_soonest_expire_at,'
+    ' credits_updated_at, credits_error, created_at, updated_at'
+)
+
+
+def uid_hash(variant: str, uid: str) -> str:
+    return hashlib.sha256(f'{variant}:{uid}'.encode('utf-8')).hexdigest()
+
+
+def _credit_number(value: float | int | None) -> int | float | None:
+    """积分对外形态：整数去掉小数尾，否则保留两位（对齐参考实现的口径）。"""
+    if value is None:
+        return None
+    number = float(value)
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+class AccountStore:
+    def __init__(self, db: Database, settings: Settings) -> None:
+        self.db = db
+        self.settings = settings
+
+    # ── 读 ───────────────────────────────────────────────
+    def public_account(self, row: Any) -> dict[str, Any]:
+        """把 DB 行转成契约里的 Account（无 token、无完整 uid）。"""
+        credits: dict[str, Any] | None = None
+        updated_at = row['credits_updated_at']
+        error = row['credits_error']
+        if updated_at or error:
+            age = seconds_since(updated_at) if updated_at else None
+            stale = True if age is None else age > self.settings.credits_stale_sec
+            credits = {
+                'remaining': row['credits_remaining'],
+                'capacity': row['credits_capacity'],
+                'soonestExpireAt': row['credits_soonest_expire_at'],
+                'updatedAt': updated_at,
+                'stale': stale,
+                'error': scrub(error) if error else None,
+            }
+        return {
+            'id': row['id'],
+            'variant': row['variant'],
+            'nickname': row['nickname'] or '',
+            'uidMasked': row['uid_masked'] or '',
+            'status': row['status'],
+            'tokenExpiresAt': row['token_expires_at'],
+            'credits': credits,
+            'lastCheckinAt': row['last_checkin_at'],
+            'createdAt': row['created_at'],
+            'updatedAt': row['updated_at'],
+        }
+
+    def list_public(self) -> list[dict[str, Any]]:
+        """只读快照：单表单查询，不触发任何外部请求（<100ms 预算）。"""
+        # 排序用 rowid 兜底：created_at 只有秒精度，同一秒内批量入库的账号若按 ULID
+        # 排序，随机段会导致「列表顺序与创建顺序不一致」。rowid 即插入顺序。
+        rows = self.db.query(
+            f'SELECT {_ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at ASC, rowid ASC'
+        )
+        return [self.public_account(row) for row in rows]
+
+    def get_public(self, account_id: str) -> dict[str, Any] | None:
+        row = self.get_row(account_id)
+        return None if row is None else self.public_account(row)
+
+    def get_row(self, account_id: str) -> Any:
+        return self.db.query_one(f'SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE id = ?', (account_id,))
+
+    def count(self) -> int:
+        return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
+
+    # ── 凭据 ─────────────────────────────────────────────
+    def get_secrets(self, account_id: str) -> dict[str, Any] | None:
+        """解密账号凭据；不存在返回 None。仅内存中出现明文。"""
+        row = self.db.query_one('SELECT cipher, format FROM account_secrets WHERE account_id = ?', (account_id,))
+        if row is None:
+            return None
+        if row['format'] != SECRET_FORMAT:
+            raise dpapi.DpapiError(f'未知的凭据格式：{row["format"]}')
+        return dpapi.open_json(row['cipher'], account_id)
+
+    def save_secrets(self, conn: Any, account_id: str, secrets: dict[str, Any]) -> None:
+        cipher = dpapi.seal_json(secrets, account_id)
+        conn.execute(
+            'INSERT INTO account_secrets (account_id, cipher, format, updated_at) VALUES (?, ?, ?, ?)'
+            ' ON CONFLICT(account_id) DO UPDATE SET cipher = excluded.cipher,'
+            ' format = excluded.format, updated_at = excluded.updated_at',
+            (account_id, cipher, SECRET_FORMAT, now_iso()),
+        )
+
+    # ── 写 ───────────────────────────────────────────────
+    def upsert_login(
+        self,
+        *,
+        variant: str,
+        uid: str,
+        nickname: str,
+        enterprise_id: str,
+        token_expires_at: str | None,
+        secrets: dict[str, Any],
+    ) -> dict[str, Any]:
+        """登录成功后落库：按 (variant, uid_hash) 新增或更新，并写加密凭据。"""
+        if variant not in ('cn', 'ai'):
+            raise ValueError(f'非法 variant：{variant}')
+        if not uid:
+            raise ValueError('uid 不能为空')
+        hashed = uid_hash(variant, uid)
+        stamp = now_iso()
+        with self.db.write() as conn:
+            row = conn.execute(
+                'SELECT id FROM accounts WHERE variant = ? AND uid_hash = ?', (variant, hashed)
+            ).fetchone()
+            if row is None:
+                account_id = new_id('acc')
+                conn.execute(
+                    'INSERT INTO accounts (id, variant, nickname, uid_hash, uid_masked, enterprise_id,'
+                    ' status, token_expires_at, created_at, updated_at)'
+                    ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (
+                        account_id,
+                        variant,
+                        nickname or '',
+                        hashed,
+                        mask_uid(uid),
+                        enterprise_id or None,
+                        'active',
+                        token_expires_at,
+                        stamp,
+                        stamp,
+                    ),
+                )
+                action = 'account.login.create'
+            else:
+                account_id = row['id']
+                conn.execute(
+                    'UPDATE accounts SET nickname = ?, enterprise_id = ?, status = ?,'
+                    ' token_expires_at = ?, updated_at = ? WHERE id = ?',
+                    (
+                        nickname or '',
+                        enterprise_id or None,
+                        'active',
+                        token_expires_at,
+                        stamp,
+                        account_id,
+                    ),
+                )
+                action = 'account.login.update'
+            self.save_secrets(conn, account_id, secrets)
+            self.audit(action, target=account_id, detail={'variant': variant}, conn=conn)
+        log.info('账号已落库 id=%s variant=%s uid=%s', account_id, variant, mask_uid(uid))
+        return self.public_account(self.get_row(account_id))
+
+    def save_credits(
+        self,
+        account_id: str,
+        *,
+        remaining: float | int | None,
+        capacity: float | int | None,
+        soonest_expire_at: str | None,
+        source: str = 'billing',
+    ) -> None:
+        """写入一次成功的积分查询结果，并留一条 snapshot（余额有变化再记流水）。"""
+        stamp = now_iso()
+        previous = self.db.scalar('SELECT credits_remaining FROM accounts WHERE id = ?', (account_id,))
+        remaining_value = _credit_number(remaining)
+        capacity_value = _credit_number(capacity)
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET credits_remaining = ?, credits_capacity = ?,'
+                ' credits_soonest_expire_at = ?, credits_updated_at = ?, credits_error = NULL,'
+                ' updated_at = ? WHERE id = ?',
+                (remaining_value, capacity_value, soonest_expire_at, stamp, stamp, account_id),
+            )
+            conn.execute(
+                'INSERT INTO credit_snapshots (account_id, remaining, capacity, soonest_expire_at, source, fetched_at)'
+                ' VALUES (?, ?, ?, ?, ?, ?)',
+                (account_id, remaining_value, capacity_value, soonest_expire_at, source, stamp),
+            )
+            if previous is not None and remaining_value is not None:
+                delta = int(remaining_value) - int(previous)
+                if delta != 0:
+                    conn.execute(
+                        'INSERT INTO credit_events (account_id, delta, before, after, reason, created_at)'
+                        ' VALUES (?, ?, ?, ?, ?, ?)',
+                        (account_id, delta, int(previous), int(remaining_value), 'billing', stamp),
+                    )
+
+    def save_credits_error(self, account_id: str, message: str) -> None:
+        """查询失败：**保留旧值**，只写 credits_error（契约要求「失败保留旧值」）。"""
+        safe = scrub(message)[:500]
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET credits_error = ?, updated_at = ? WHERE id = ?',
+                (safe, now_iso(), account_id),
+            )
+
+    def set_status(self, account_id: str, status: str) -> None:
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?',
+                (status, now_iso(), account_id),
+            )
+
+    def delete(self, account_id: str) -> bool:
+        with self.db.write() as conn:
+            cursor = conn.execute('DELETE FROM accounts WHERE id = ?', (account_id,))
+            deleted = cursor.rowcount > 0
+            if deleted:
+                conn.execute('DELETE FROM account_secrets WHERE account_id = ?', (account_id,))
+        if deleted:
+            log.info('账号已删除 id=%s', account_id)
+        return deleted
+
+    # ── 审计 ─────────────────────────────────────────────
+    def audit(
+        self,
+        action: str,
+        *,
+        target: str | None = None,
+        detail: dict[str, Any] | None = None,
+        ip: str | None = None,
+        conn: Any = None,
+    ) -> None:
+        """写 audit_logs（登录、删除账号等）。`conn` 非空时复用调用方的事务。"""
+        payload = json.dumps(detail or {}, ensure_ascii=False) if detail else None
+        record = (action, 'local', target, ip, payload, now_iso())
+        sql = (
+            'INSERT INTO audit_logs (action, actor, target, ip, detail_json, created_at)'
+            ' VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        if conn is not None:
+            conn.execute(sql, record)
+        else:
+            with self.db.write() as local_conn:
+                local_conn.execute(sql, record)
+
+    def update_token_expiry(self, account_id: str, token_expires_at: str | None) -> None:
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET token_expires_at = ?, updated_at = ? WHERE id = ?',
+                (token_expires_at, now_iso(), account_id),
+            )

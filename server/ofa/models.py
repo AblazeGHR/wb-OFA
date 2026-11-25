@@ -1,0 +1,108 @@
+"""Pydantic 模型，字段名与 docs/API_CONTRACT.md 逐字对齐（camelCase）。"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Variant = Literal['cn', 'ai']
+AccountStatus = Literal['active', 'expired', 'need_relogin', 'disabled']
+FlowStatus = Literal['pending', 'scanned', 'confirmed', 'expired', 'error', 'cancelled']
+JobStatus = Literal['queued', 'running', 'done', 'error', 'cancelled']
+
+
+class Credits(BaseModel):
+    remaining: int | float | None = None
+    capacity: int | float | None = None
+    soonestExpireAt: str | None = None
+    updatedAt: str | None = None
+    stale: bool = False
+    error: str | None = None
+
+
+class Account(BaseModel):
+    """对外账号视图：永不含 token / 完整 uid。"""
+
+    id: str
+    variant: Variant
+    nickname: str = ''
+    uidMasked: str = ''
+    status: AccountStatus = 'active'
+    tokenExpiresAt: str | None = None
+    credits: Credits | None = None
+    lastCheckinAt: str | None = None
+    createdAt: str
+    updatedAt: str
+
+
+class AccountsResponse(BaseModel):
+    accounts: list[Account]
+    snapshotAt: str
+
+
+class Job(BaseModel):
+    id: str
+    type: str
+    status: JobStatus
+    progress: int = 0
+    total: int = 0
+    message: str = ''
+    result: dict[str, Any] = Field(default_factory=dict)
+    error: dict[str, Any] | None = None
+    createdAt: str
+    updatedAt: str
+
+
+class JobsResponse(BaseModel):
+    jobs: list[Job]
+
+
+class JobAccepted(BaseModel):
+    jobId: str
+
+
+class Health(BaseModel):
+    ok: bool
+    version: str
+    uptimeSec: int
+    sidecar: Literal['down', 'ready'] = 'down'
+
+
+class LoginStartRequest(BaseModel):
+    variant: Variant
+    # 附加字段（不是契约字段）：CLI 需要 authUrl 才能打开浏览器 / 打印链接。
+    # 默认 False，保证契约响应逐字一致。
+    includeAuthUrl: bool = False
+
+    model_config = ConfigDict(extra='ignore')
+
+
+class LoginStartResponse(BaseModel):
+    flowId: str
+    variant: Variant
+    qrImageDataUrl: str
+    expiresAt: str
+    pollIntervalMs: int
+    authUrl: str | None = None
+
+
+class LoginFlowResponse(BaseModel):
+    flowId: str
+    status: FlowStatus
+    account: Account | None = None
+    error: str | None = None
+
+
+class DeleteAccountResponse(BaseModel):
+    deleted: bool
+    id: str
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ErrorBody(BaseModel):
+    error: ErrorDetail

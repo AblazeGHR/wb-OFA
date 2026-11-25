@@ -319,17 +319,21 @@ fn cli_switch_reports_missing_client_and_broken_settings() {
 }
 
 // ---------------------------------------------------------------------------
-// 未实现的目标
+// 平台闸门（只断言映射关系，不调用任何会写真实客户端的分派）
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unimplemented_targets_fail_before_touching_anything() {
-    let _guard = lock_home();
-    let _home = TempHome::new("unsupported");
-
+fn platform_gate_matches_target_matrix() {
+    // 这些 target 在当前平台未实现时必须返回 not_supported；
+    // 实现了就只在沙箱里测（tests/switch_clients.rs），绝不在本文件里跑生产分派。
     for target in [Target::Ide, Target::Vscode, Target::Jetbrains, Target::All] {
-        let error = ofa_sidecar::switch::dispatch(&raw_input(target, "cn", "token-value-1234"), &|_, _| {})
+        if !target.implemented() {
+            let error = ofa_sidecar::switch::dispatch(
+                &raw_input(target, "cn", "token-value-1234"),
+                &|_, _| {},
+            )
             .expect_err("未实现的目标应报 not_supported");
-        assert_eq!(error.code, "not_supported");
+            assert_eq!(error.code, "not_supported");
+        }
     }
 }

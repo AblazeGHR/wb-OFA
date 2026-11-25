@@ -42,12 +42,17 @@ pub fn run(input: &SwitchInput, progress: &dyn Fn(u32, &str)) -> Result<Value, R
 
     progress(50, "正在写入登录态文件…");
     let auth_file = auth_file::auth_file_path(variant);
-    auth_file::write_account_to_auth_file(&account, variant).map_err(|error| {
-        RunError::io_error(format!("写入 WorkBuddy 登录态失败：{error}")).with_details(json!({
-            "stage": "write_auth_file",
-            "authFile": path_text(&auth_file),
-        }))
-    })?;
+    // 写前还原点只留在内存（不写文件、不碰 `~/.wb-switch/backups`）。
+    let previous_text = std::fs::read_to_string(&auth_file).ok();
+    if let Err(error) = auth_file::write_account_to_auth_file(&account, variant) {
+        restore_auth_file(&auth_file, previous_text.as_deref());
+        return Err(
+            RunError::io_error(format!("写入 WorkBuddy 登录态失败：{error}")).with_details(json!({
+                "stage": "write_auth_file",
+                "authFile": path_text(&auth_file),
+            })),
+        );
+    }
 
     let mut launched = false;
     if restart {
@@ -84,7 +89,22 @@ pub fn run(input: &SwitchInput, progress: &dyn Fn(u32, &str)) -> Result<Value, R
         "restart": restart,
         "clientClosed": client_closed,
         "launched": launched,
+        // 写入前的既有登录态只留在内存做还原点（不落盘）。
+        "backup": { "kind": "in-memory", "previousPresent": previous_text.is_some() },
+        "restartRequired": !restart,
     }))
+}
+
+/// best-effort 回滚：写失败时把登录态恢复到写入前（原来没有文件就删掉半成品）。
+fn restore_auth_file(path: &Path, previous: Option<&str>) {
+    match previous {
+        Some(content) => {
+            let _ = wb_switch_core::modules::config::atomic_write(path, content);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn path_text(path: &Path) -> String {

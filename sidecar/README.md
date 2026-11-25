@@ -3,7 +3,7 @@
 OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP 服务，负责
 「写客户端登录态 / 关重启客户端进程 / 探测客户端安装与运行状态」这类平台相关动作。
 主服务（FastAPI，`127.0.0.1:7870`）独占 SQLite 与账号库，sidecar **无状态**：不落盘账号、
-不读 `~/.wb-switch/accounts.json`，重启后任务列表清空。
+不读也不写 `~/.wb-switch/accounts.json`，重启后任务列表清空。
 
 - 架构定位：[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §2、§4、§6
 - 内部契约：[docs/API_CONTRACT.md](../docs/API_CONTRACT.md) §6、§7
@@ -18,7 +18,8 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 | POST | `/switch` | `202 {"jobId":"job_..."}`；冲突 `409 switch_in_progress` |
 | GET | `/jobs/{id}` | 任务进度/结果；不存在 `404 job_not_found` |
 
-错误统一为 `{"error":{"code","message","details"}}`（错误码见契约 §7）。
+错误统一为 `{"error":{"code","message","details"}}`（错误码见契约 §7；本服务额外使用
+`client_running`、`client_not_installed`、`client_state_error`、`process_error`、`io_error`）。
 
 `POST /switch` 请求体（token 由主服务解密后传入，只在 sidecar 内存里存在）：
 
@@ -41,16 +42,65 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 `raw` 是客户端原始登录态 JSON：`account.uid` 会写进客户端登录文件，
 `auth.domain` 决定写回的站点域（缺省取档位默认域）。
 
-## 2. 支持的 target（本里程碑）
+`GET /clients` 每个条目：
 
-| target | 状态 | 实现要点 |
-|---|---|---|
-| `workbuddy` | ✅ 已实现 | `wb-switch-core::auth_file` 写登录态 + `process` 关/重启客户端 |
-| `cli` | ✅ 已实现（仅 Windows） | 写 `~/.codebuddy/settings.json` 的 `env.CODEBUDDY_AUTH_TOKEN` |
-| `ide` / `vscode` / `jetbrains` / `all` | ❌ `not_supported` | 见 §7 缺口 |
+```jsonc
+{
+  "target": "workbuddy|ide|cli|vscode|jetbrains",
+  "installed": true,
+  "running": false,
+  "runningKnown": true,      // false = 当前平台无法探测运行态（此时 running 只代表未知）
+  "accountId": null,         // 客户端本地只有自己的 uid，无法映射到 OFA 账号 id
+  "version": "5.5.3",        // 能便宜拿到才给（见 §2 版本来源）
+  "supported": true,         // 当前平台是否支持对该端切号
+  "detail": { /* 分档位 / 分产品的明细 */ }
+}
+```
 
-`POST /switch` 对未实现的 target **直接返回 400 `not_supported`**（不创建任务）；
-`GET /clients` 里对应条目 `supported=false`。
+## 2. 支持的 target（Windows 全绿）
+
+| target | 状态 | 写入位置 | 实现要点 |
+|---|---|---|---|
+| `workbuddy` | ✅ 跨平台 | `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop{,-ai}.info` | core `auth_file` + `process` |
+| `ide` | ✅ Windows | `%APPDATA%\CodeBuddy CN\|CodeBuddy\User\globalStorage\state.vscdb` | Chromium Safe Storage（Local State + DPAPI + AES-256-GCM `v10`） |
+| `cli` | ✅ Windows | `~/.codebuddy/settings.json` 的 `env.CODEBUDDY_AUTH_TOKEN` | 同上游 settings-env 格式 |
+| `vscode` | ✅ Windows | `%APPDATA%\Code\User\globalStorage\state.vscdb` | 同上 + 关闭前采集窗口快照后重开 |
+| `jetbrains` | ✅ Windows | `%APPDATA%\JetBrains\<产品><版本>\options\secret-storage.xml` | 一次写所有装了插件的 IDE |
+| `all` | ✅ Windows | 依次扇出上面五端 | 任一失败继续其余，聚合每端结果 |
+
+档位映射：
+
+- `ide`：`variant=cn` → 写 CN IDE（secret key `planning-genie.new.accessTokencn`）；
+  `variant=ai` → 写国际版 IDE（`planning-genie.new.accessToken`）。
+  档位与已安装的 IDE 不一致时返回 `client_not_installed` 并提示。
+- `vscode` / `jetbrains` / `cli`：单一目标，档位只影响载荷里的 `domain` 与站点标记。
+
+`target=all` 的返回（任务本身仍然是 `done`，每端成败在 `results[]`）：
+
+```jsonc
+{
+  "ok": false,               // 五端全部 done 才为 true
+  "target": "all",
+  "doneCount": 4,
+  "totalCount": 5,
+  "restartRequired": true,
+  "results": [
+    {"target": "workbuddy", "status": "done",  "restartRequired": true, "result": { /* 该端结果 */ }},
+    {"target": "jetbrains", "status": "error", "restartRequired": false,
+     "error": {"code": "client_not_installed", "message": "...", "details": {}}}
+  ]
+}
+```
+
+`status` 取值：`done` / `error` / `skipped`（当前平台未实现）。
+**不做跨端回滚**：成功端保持成功，失败端各自回滚自己那一份写入。
+
+版本来源（`/clients`）：
+
+- JetBrains：配置目录名后缀（`IntelliJIdea2025.3` → `2025.3`），`versionSource: "config-dir-name"`；
+- WorkBuddy / IDE / VS Code：读 Electron 安装根的 `resources/app/package.json#version`
+  （候选目录来自 `%LOCALAPPDATA%` / `%PROGRAMFILES%` 等环境变量），`versionSource: "package.json"`；
+- CodeBuddy CLI：本地没有便宜的版本清单，`version: null`、`versionSource: "unknown"`（不猜）。
 
 ## 3. 构建与运行
 
@@ -67,13 +117,11 @@ OFA_SIDECAR_ADDR=127.0.0.1:7873 ./target/release/ofa-sidecar
 便捷脚本（构建 + 启动，参数透传）：
 
 ```powershell
-# PowerShell
-./run.ps1 -Port 7871
+./run.ps1 -Port 7871          # PowerShell
 ```
 
 ```bash
-# Git Bash / POSIX
-./run.sh --port 7871
+./run.sh --port 7871          # Git Bash / POSIX
 ```
 
 只允许绑定回环地址：`--addr 0.0.0.0:7871` 会被拒绝（sidecar 会写客户端登录态、关客户端进程，
@@ -119,12 +167,19 @@ else:
 - token 只在 sidecar 内存里存在，**绝不落盘**：`POST /switch` 的凭据在任务结束时随
   `AccountPayload` 一起释放；任务对象只保留 `uidMasked` / 昵称 / 文件路径。
 - **日志强制脱敏**：`logging::redact` 会把当前任务登记过的凭据替换成 `<redacted>`，
-  日志行、任务 `message`、任务 `result` / `error` 全部经过它（见 `src/logging.rs`）。
+  日志行、任务 `message`、任务 `result` / `error`（含 `all` 的每端错误）全部经过它。
   回归用例：`tests/http_api.rs::logs_never_contain_tokens`。
 - `AccountPayload` 手写 `Debug`，任何 `{:?}` 都只输出 `<redacted>`，且不实现 `Serialize`。
-- 不写 `~/.wb-switch/`（旧应用目录）：不做 core 的「备份到 `~/.wb-switch/backups`」一步，
-  旧凭据由主服务在 `data/ofa.db` 里保留。
-- 不做「杀 node 进程」这类粗放操作：CLI 路径只写配置并提示需要重启会话。
+- **不写旧应用目录**：不读 `~/.wb-switch/accounts.json`，也不写 `~/.wb-switch/backups`。
+- **写入前都有还原点，且只在内存**：
+  - WorkBuddy：记住登录态文件原文，写失败按原文重写；
+  - IDE / VS Code：记住既有 secret 明文，写后校验不过就重新注入旧值；
+  - JetBrains：记住 `secret-storage.xml` 原文，失败按原文恢复（没有旧文件就删除新写的）；
+  - `all`：每端各自回滚，不做跨端回滚。
+- **不粗暴杀进程**：VS Code / IDE 走 core 的优雅退出（超时报错、不强杀）；
+  JetBrains 用 `WM_SYSCOMMAND/SC_CLOSE`（AWT 只认这个）+ 对退出确认框补 Enter，
+  只关「能映射到配置目录」的实例。
+- CLI 不杀 node 进程（按映像名杀会误伤其它 node 程序），只回报 `restartRequired`。
 
 ## 6. 测试
 
@@ -132,29 +187,34 @@ else:
 CARGO_HOME=E:/rust/cargo cargo test
 ```
 
-- `src/**`：单元测试（目标解析、账号体映射、uid 掩码、脱敏、任务序列化、闸门互斥、
-  命令行参数、路径守卫）。
+- `src/**` 单元测试：目标解析、账号体映射、uid 掩码、脱敏、任务序列化、闸门互斥、
+  命令行参数、JetBrains XML 转义/序列化、版本探测、`all` 扇出顺序。
 - `tests/http_api.rs`：`/health`、`/clients`、请求体解析、并发 409、结构化失败、
-  日志无 token。全部注入假探测器 / 假执行器，不碰真实客户端。
-- `tests/switch_core.rs`：真实 core 路径。用 **`WB_SWITCH_HOME`** 把家目录指向临时目录
-  （`~/.codebuddy`、`~/AppData/Local/CodeBuddyExtension/...` 都会落进去），
-  断言登录态文件格式、`allAccounts` 合并、退出标记清理、跨档位拒绝等，
-  **写不到真实客户端**；所有用例 `restart=false`，不关不启任何进程。
+  日志无 token。全部注入假探测器 / 假执行器。
+- `tests/switch_core.rs`：WorkBuddy / CLI 走真实 core 代码，用 **`WB_SWITCH_HOME`**
+  把家目录指向临时目录（`~/.codebuddy`、`~/AppData/Local/CodeBuddyExtension/...` 都落进去）。
+- `tests/switch_clients.rs`：ide / vscode / jetbrains / all 的沙箱测试：
+  - 数据目录一律用 `Deps { data_dir / config_root }` 覆盖到临时目录；
+  - 进程一律注入 `FakeControl`（真实关闭/启动一次都不会发生）；
+  - Windows 上为临时目录生成 **真实 Local State 夹具**（DPAPI 保护随机密钥），
+    因此「DPAPI + AES-256-GCM v10」写入路径真的跑通并被读回校验；
+  - 覆盖：五端写入格式、跨版本 merge（旧会话私有键/旧账号条目保留）、
+    运行中 + `restart=false` 拒绝且**不落盘**、`restart=true` 先关后写再开、
+    关闭失败不写入、`all` 全成功 / 部分失败聚合 / 进度单调。
 
-## 7. 缺口（下一里程碑）
+## 7. 缺口
 
-1. **`ide`（CodeBuddy IDE）**：core 已有 `codebuddy_ide::{build_session_json, switch_account}`，
-   但它们从 `~/.wb-switch/accounts.json` 取账号，需要先把账号体从「账号库驱动」改成
-   「入参驱动」（类似本 crate 对 `auth_file` 的用法）。
-2. **`vscode`**：写 `state.vscdb` 的 Safe Storage secret，core 的写入口同样耦合账号库。
-3. **`jetbrains`**：同上，且 core 未暴露「是否在运行」的公开探测。
-4. **`all`**：需要主服务或 sidecar 做多目标扇出 + 失败聚合语义（目前直接 `not_supported`）。
-5. **CLI 跨档位（cn ↔ ai）**：上游切档位还要重写
+1. **macOS / Linux**：`ide`、`vscode`、`jetbrains`、`all` 明确返回 `not_supported`
+   （core 的 Safe Storage 在 macOS 走 Keychain + AES-128-CBC、Linux 走 Secret Service，
+   本片未适配；`workbuddy` 仍是跨平台）。
+2. **CLI 跨档位（cn ↔ ai）**：上游切档位还要重写
    `~/.codebuddy/local_storage/entry_<md5>.info` 运行时缓存；本片按「同档位」实现，
-   跨档位显式返回 `not_supported`，避免写出「token 变了但站点没变」的半成品。
-6. **CLI 进程关闭**：不强制结束运行中的 CLI 会话（Windows 上跑在 node 里，按映像名杀会
-   误伤其它 node 程序），只回报 `restartRequired` 让主服务提示用户重启会话。
-7. **会话复制 / 关联**：明确不在本片范围。
+   跨档位显式返回 `not_supported`。
+3. **CLI 进程关闭**：不结束运行中的 CLI 会话，只回报 `restartRequired`。
+4. **Electron 三端版本探测**：依赖候选安装根里的 `package.json`；装在非标准目录时
+   `version` 为 `null`（不影响切号）。
+5. **`all` 的顺序依赖**：五端串行，最坏情况耗时叠加；不做跨端回滚、不做并发。
+6. **会话复制 / 关联**：不在本片范围（契约 §6 的 `/sessions*` 路由未挂）。
 
 ## 8. 目录
 
@@ -169,14 +229,46 @@ sidecar/
 │   ├── model.rs     # 请求体 / 目标 / 掩码
 │   ├── error.rs     # 统一错误体
 │   ├── logging.rs   # 强制脱敏日志
-│   ├── probe.rs     # 五端探测
-│   └── switch/      # workbuddy.rs / cli.rs，其余 target 返回 not_supported
-├── tests/           # HTTP 契约测试 + core 路径沙箱测试
+│   ├── probe.rs     # 五端探测（runningKnown / supported / version）
+│   ├── win.rs       # Windows 进程与窗口最小系统调用面（非 Windows 空实现）
+│   └── switch/
+│       ├── mod.rs       # 分派 + 平台闸门 + 既有 secret 读取口径
+│       ├── client.rs    # ClientControl：运行探测 / 优雅关闭 / 重开（可注入）
+│       ├── workbuddy.rs # 桌面端登录态文件
+│       ├── ide.rs       # CodeBuddy IDE（CN / 国际版）
+│       ├── cli.rs       # CodeBuddy CLI settings env
+│       ├── vscode.rs    # VS Code 插件 Safe Storage
+│       ├── jetbrains.rs # JetBrains secret-storage.xml
+│       └── all.rs       # 五端扇出与聚合
+├── tests/
+│   ├── support/     # 临时目录、FakeControl、DPAPI Local State 夹具
+│   ├── http_api.rs
+│   ├── switch_core.rs
+│   └── switch_clients.rs
 ├── run.ps1 / run.sh
 └── README.md
 ```
 
 ## 9. 许可与归属
 
-依赖 `wb-switch-core`（workbuddy-switch 项目，MIT）。仓库根 `NOTICE.md` 的统一归属记录
-仍待 M4 补充；本目录只声明依赖关系与来源，不复制上游代码。
+依赖并复用 `workbuddy-switch/crates/wb-switch-core`（MIT）的以下能力：
+
+| 用途 | 复用方式 |
+|---|---|
+| WorkBuddy 登录态读写、进程关闭/启动、档位常量 | 直接调用 `auth_file` / `process` / `variant` |
+| Chromium Safe Storage 加解密（DPAPI + AES-256-GCM / Keychain / Secret Service） | 直接调用 `vscode_cn_inject::inject_secret_for` / `read_secret_for` / `has_secret_row_for` |
+| CodeBuddy IDE / VS Code 会话 JSON 格式 | 直接调用 `codebuddy_cn_ide::build_session_json`、`codebuddy_ide::build_session_json`、`vscode_ext::build_ext_session_json` |
+| VS Code 关闭/重开（含窗口快照） | 直接调用 `vscode_ext::close_vscode_for_switch` / `relaunch_closed_editor` |
+| CLI 会话存活判定 | `codebuddy_cli::has_live_session` |
+
+因上游把相关实现设为私有、或其入口依赖账号库，以下部分**在本 crate 内按同一格式重写**
+（MIT 归属同上，未复制账号库逻辑）：
+
+- `jetbrains::secret-storage.xml` 的解析/序列化与目标发现（对照 `jetbrains.rs` 的
+  `<application><component name="SecretStorage"><Scores>` 形态）；
+- VS Code 目标描述符（secret key / 数据目录，对照 `vscode_ext.rs` 的私有 `VSCODE_TARGET`）；
+- JetBrains 运行态探测与 `SC_CLOSE` 优雅关闭（对照 `jetbrains.rs` 的 `win_close` 思路）；
+- CodeBuddy CLI 的 `settings.json` env 写入（对照 `codebuddy_cli.rs` 的常量与 `clean_bearer_token` 口径）；
+- WorkBuddy 的进程控制沿用 core，仅补「内存还原点」这一步。
+
+仓库根 `NOTICE.md` 的统一归属记录仍待 M4 补充；本目录只声明依赖关系与来源。

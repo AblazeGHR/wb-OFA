@@ -25,6 +25,7 @@ fn client(target: &'static str, installed: bool, running: bool, supported: bool)
         target,
         installed,
         running,
+        running_known: true,
         account_id: None,
         version: None,
         supported,
@@ -165,6 +166,20 @@ fn open_gate_runner(outcome: Result<Value, RunError>) -> Arc<TestRunner> {
     Arc::new(runner)
 }
 
+/// 反复提交直到被接受：前一个任务可能刚结束、闸门尚未释放（409 属正常竞争）。
+async fn post_switch_until_accepted(app: &Router, body: Value) -> (StatusCode, Value) {
+    let mut last = (StatusCode::CONFLICT, Value::Null);
+    for _ in 0..200 {
+        let (status, payload) = send(app, post_switch(body.clone())).await;
+        if status == StatusCode::ACCEPTED {
+            return (status, payload);
+        }
+        last = (status, payload);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    last
+}
+
 /// 轮询任务直到结束（避免依赖固定 sleep 时长）。
 async fn wait_for_finish(app: &Router, job_id: &str) -> Value {
     for _ in 0..500 {
@@ -262,12 +277,22 @@ async fn switch_rejects_bad_bodies_and_unsupported_targets() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalid_request");
 
-    // 未实现的 target
+    // 未实现的 target：只在当前平台未实现时校验（Windows 上五端都已实现）
     for target in ["ide", "vscode", "jetbrains", "all"] {
-        let (status, body) = send(&app, post_switch(switch_body(target, "token-value-1234"))).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
-        assert_eq!(body["error"]["code"], "not_supported", "{target}");
-        assert!(body["error"]["message"].as_str().unwrap().contains(target));
+        let implemented = ofa_sidecar::Target::parse(target)
+            .map(|parsed| parsed.implemented())
+            .unwrap_or(false);
+        if implemented {
+            let (status, body) =
+                post_switch_until_accepted(&app, switch_body(target, "token-value-1234")).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{target} 应被接受");
+            assert!(body["jobId"].as_str().unwrap().starts_with("job_"));
+        } else {
+            let (status, body) = send(&app, post_switch(switch_body(target, "token-value-1234"))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
+            assert_eq!(body["error"]["code"], "not_supported", "{target}");
+            assert!(body["error"]["message"].as_str().unwrap().contains(target));
+        }
     }
 }
 

@@ -48,14 +48,28 @@ impl Target {
         }
     }
 
-    /// 本里程碑是否已实现切号（其余目标统一返回 `not_supported`）。
+    /// 当前平台是否已实现该目标的切号（未实现时 `POST /switch` 返回 `not_supported`）。
+    ///
+    /// - `workbuddy`：core 的 auth_file + process 已跨平台实现；
+    /// - 其余目标（含 `all` 扇出）：按本片要求只在 Windows 实现，非 Windows 明确报错。
     pub fn implemented(self) -> bool {
         match self {
-            // WorkBuddy 桌面端：core 的 auth_file + process 已跨平台实现。
             Self::Workbuddy => true,
-            // CodeBuddy CLI：settings env 写入仅 Windows 实现。
-            Self::Cli => cfg!(windows),
-            _ => false,
+            Self::Ide | Self::Cli | Self::Vscode | Self::Jetbrains | Self::All => cfg!(windows),
+        }
+    }
+
+    /// `target=all` 的扇出顺序；其它目标返回只含自己的切片。
+    pub fn sub_targets(self) -> Vec<Target> {
+        match self {
+            Self::All => vec![
+                Target::Workbuddy,
+                Target::Ide,
+                Target::Cli,
+                Target::Vscode,
+                Target::Jetbrains,
+            ],
+            other => vec![other],
         }
     }
 }
@@ -254,7 +268,7 @@ impl SwitchInput {
             return Err((
                 crate::error::code::NOT_SUPPORTED.to_string(),
                 format!(
-                    "target={} 的切号尚未实现（本里程碑仅支持 workbuddy、cli）",
+                    "target={} 的切号在当前平台尚未实现（Windows 支持 workbuddy/ide/cli/vscode/jetbrains/all）",
                     target.as_str()
                 ),
             ));
@@ -396,13 +410,28 @@ mod tests {
     }
 
     #[test]
-    fn implemented_targets_are_workbuddy_and_cli_on_windows() {
+    fn all_targets_are_implemented_on_windows() {
         assert!(Target::Workbuddy.implemented());
-        assert!(!Target::Ide.implemented());
-        assert!(!Target::Vscode.implemented());
-        assert!(!Target::Jetbrains.implemented());
-        assert!(!Target::All.implemented());
-        assert_eq!(Target::Cli.implemented(), cfg!(windows));
+        for target in [
+            Target::Ide,
+            Target::Cli,
+            Target::Vscode,
+            Target::Jetbrains,
+            Target::All,
+        ] {
+            assert_eq!(target.implemented(), cfg!(windows), "{}", target.as_str());
+        }
+    }
+
+    #[test]
+    fn all_fans_out_to_five_targets_in_order() {
+        let targets = Target::All.sub_targets();
+        let names: Vec<&str> = targets.iter().map(|target| target.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["workbuddy", "ide", "cli", "vscode", "jetbrains"]
+        );
+        assert_eq!(Target::Ide.sub_targets(), vec![Target::Ide]);
     }
 
     #[test]
@@ -497,14 +526,19 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_target_is_reported_as_not_supported() {
+    fn target_validation_follows_platform_matrix() {
         let request = SwitchRequest {
             target: "ide".to_string(),
             account: payload(json!({"id": "a", "accessToken": "t"})),
             options: SwitchOptions::default(),
         };
-        let error = SwitchInput::from_request(request).unwrap_err();
-        assert_eq!(error.0, crate::error::code::NOT_SUPPORTED);
+        match SwitchInput::from_request(request) {
+            Ok(input) => assert!(input.target.implemented(), "只有已实现的 target 才允许通过"),
+            Err((code, _)) => {
+                assert!(!Target::Ide.implemented());
+                assert_eq!(code, crate::error::code::NOT_SUPPORTED);
+            }
+        }
     }
 
     #[test]

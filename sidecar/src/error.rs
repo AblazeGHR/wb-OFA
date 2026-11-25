@@ -17,6 +17,7 @@ pub mod code {
     pub const JOB_NOT_FOUND: &str = "job_not_found";
     pub const CLIENT_NOT_INSTALLED: &str = "client_not_installed";
     pub const CLIENT_STATE_ERROR: &str = "client_state_error";
+    pub const CLIENT_RUNNING: &str = "client_running";
     pub const PROCESS_ERROR: &str = "process_error";
     pub const IO_ERROR: &str = "io_error";
     pub const INTERNAL_ERROR: &str = "internal_error";

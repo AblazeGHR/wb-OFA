@@ -159,7 +159,15 @@ Remove-Item -Recurse -Force dist                                         # 程�
   暴露到局域网等于把账号交出去。**不要**做端口转发、反向代理或改绑 `0.0.0.0`。
 - 默认只有本机可用；需要给同机其它进程加一道门时设 `OFA_ADMIN_TOKEN`，
   之后 `/api/*` 与 `/v1/*` 都要求 `Authorization: Bearer <token>`（管理端与网关密钥是两套凭据）。
+- 未设 `OFA_ADMIN_TOKEN` 时，请求里出现 `X-Forwarded-For` / `X-Real-IP` / `Forwarded`
+  会直接 401 `proxy_requires_admin_token`——这是为了防止本机反代把外部流量伪装成 loopback。
+- sidecar 与主服务之间另有一套一次性 token：主服务自动拉起 sidecar 时生成
+  `OFA_SIDECAR_TOKEN` 并只注入子进程环境（不落盘、不写日志），内部请求带
+  `X-OFA-Sidecar-Token`。**若你要手动先启动 sidecar**，两边必须显式设置同一个
+  `OFA_SIDECAR_TOKEN`，否则健康检查 401、主服务会把 sidecar 判为 down。
 - 网关密钥只存 SHA-256 哈希，明文只在创建/轮换时显示一次。
+- 请求体上限：`/api/*` 1 MiB（超出 413 `request_too_large`），`/v1/*` 32 MiB
+  （可用 `OFA_MAX_API_BODY_BYTES` / `OFA_MAX_GATEWAY_BODY_BYTES` 覆盖）。
 - 日志会脱敏（token、完整 uid 不进日志），但仍建议把 `%USERPROFILE%\.ofa` 当敏感目录对待。
 
 ## 10. 故障排查
@@ -172,4 +180,6 @@ Remove-Item -Recurse -Force dist                                         # 程�
 | `PATH 上没有 pnpm` | `npm install -g pnpm` |
 | `PATH 上没有 cargo` | 装 Rust 1.91+，或用 `-CargoHome` 指到含 `bin\cargo.exe` 的目录 |
 | 页面能开但 `/api/health` 里 `sidecar=down` | sidecar 未起来：确认 `dist\sidecar\ofa-sidecar.exe` 存在；端口 7871 是否被别的程序占用 |
+| 手动起过 sidecar 后主服务报 sidecar down | 两边 `OFA_SIDECAR_TOKEN` 不一致：停掉旧 sidecar，让主服务自己拉起（推荐），或两边设同一个 token |
+| `/api/*` 返回 401 `proxy_requires_admin_token` | 请求带了 `X-Forwarded-For` 等代理头但未设 `OFA_ADMIN_TOKEN`；直连或配置 token |
 | 升级后启动报数据库错误 | 停服务后确认 `ofa.db` 未被占用；迁移文件在 `dist\server\ofa\migrations` |

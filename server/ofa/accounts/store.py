@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from ..config import Settings
 from ..db import Database
@@ -42,9 +42,24 @@ def _credit_number(value: float | int | None) -> int | float | None:
 
 
 class AccountStore:
-    def __init__(self, db: Database, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        stale_sec_provider: Callable[[], int] | None = None,
+    ) -> None:
         self.db = db
         self.settings = settings
+        # 动态阈值（GET/PUT /api/settings 的 credits.staleSec 热生效）；缺省用静态配置
+        self._stale_sec_provider = stale_sec_provider
+
+    def stale_sec(self) -> int:
+        if self._stale_sec_provider is not None:
+            try:
+                return int(self._stale_sec_provider())
+            except Exception:  # noqa: BLE001 - 读取设置失败退回默认值
+                pass
+        return self.settings.credits_stale_sec
 
     # ── 读 ───────────────────────────────────────────────
     def public_account(self, row: Any) -> dict[str, Any]:
@@ -54,7 +69,7 @@ class AccountStore:
         error = row['credits_error']
         if updated_at or error:
             age = seconds_since(updated_at) if updated_at else None
-            stale = True if age is None else age > self.settings.credits_stale_sec
+            stale = True if age is None else age > self.stale_sec()
             credits = {
                 'remaining': row['credits_remaining'],
                 'capacity': row['credits_capacity'],
@@ -184,6 +199,7 @@ class AccountStore:
         capacity: float | int | None,
         soonest_expire_at: str | None,
         source: str = 'billing',
+        reason: str | None = None,
     ) -> None:
         """写入一次成功的积分查询结果，并留一条 snapshot（余额有变化再记流水）。"""
         stamp = now_iso()
@@ -208,7 +224,7 @@ class AccountStore:
                     conn.execute(
                         'INSERT INTO credit_events (account_id, delta, before, after, reason, created_at)'
                         ' VALUES (?, ?, ?, ?, ?, ?)',
-                        (account_id, delta, int(previous), int(remaining_value), 'billing', stamp),
+                        (account_id, delta, int(previous), int(remaining_value), reason or source, stamp),
                     )
 
     def save_credits_error(self, account_id: str, message: str) -> None:
@@ -266,3 +282,75 @@ class AccountStore:
                 'UPDATE accounts SET token_expires_at = ?, updated_at = ? WHERE id = ?',
                 (token_expires_at, now_iso(), account_id),
             )
+
+    # ── 续期落库（原子）──────────────────────────────────
+    def apply_refresh(
+        self,
+        account_id: str,
+        *,
+        secrets: dict[str, Any],
+        token_expires_at: str | None,
+        status: str = 'active',
+    ) -> None:
+        """刷新成功：新凭据与新到期时间在**同一个事务**里写回，避免半更新。
+
+        半更新的后果很实际：密文已换新、`token_expires_at` 还是旧的，下一次巡检
+        会认为 token 又快过期而立刻再刷一次，白白多打一次上游。
+        """
+        stamp = now_iso()
+        cipher = dpapi.seal_json(secrets, account_id)
+        with self.db.write() as conn:
+            conn.execute(
+                'INSERT INTO account_secrets (account_id, cipher, format, updated_at) VALUES (?, ?, ?, ?)'
+                ' ON CONFLICT(account_id) DO UPDATE SET cipher = excluded.cipher,'
+                ' format = excluded.format, updated_at = excluded.updated_at',
+                (account_id, cipher, SECRET_FORMAT, stamp),
+            )
+            conn.execute(
+                'UPDATE accounts SET token_expires_at = ?, status = ?, updated_at = ? WHERE id = ?',
+                (token_expires_at, status, stamp, account_id),
+            )
+            self.audit(
+                'token.refresh',
+                target=account_id,
+                detail={'status': status},
+                conn=conn,
+            )
+
+    # ── 签到/保活日志 ────────────────────────────────────
+    def add_checkin_log(self, account_id: str, kind: str, status: str, message: str = '') -> int:
+        """写一条 checkin_logs（kind: checkin|travel|active|keepalive；status: ok|already|failed|skipped）。"""
+        safe = scrub(message or '')[:500]
+        with self.db.write() as conn:
+            cursor = conn.execute(
+                'INSERT INTO checkin_logs (account_id, kind, status, message, created_at)'
+                ' VALUES (?, ?, ?, ?, ?)',
+                (account_id, kind, status, safe, now_iso()),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def list_checkin_logs(self, account_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        if account_id:
+            rows = self.db.query(
+                'SELECT id, account_id, kind, status, message, created_at FROM checkin_logs'
+                ' WHERE account_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+                (account_id, limit),
+            )
+        else:
+            rows = self.db.query(
+                'SELECT id, account_id, kind, status, message, created_at FROM checkin_logs'
+                ' ORDER BY created_at DESC, rowid DESC LIMIT ?',
+                (limit,),
+            )
+        return [
+            {
+                'id': int(row['id']),
+                'accountId': row['account_id'],
+                'kind': row['kind'],
+                'status': row['status'],
+                'message': row['message'] or '',
+                'createdAt': row['created_at'],
+            }
+            for row in rows
+        ]

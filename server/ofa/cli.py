@@ -285,6 +285,144 @@ def cmd_accounts_credits(args: argparse.Namespace, settings: Settings, as_json: 
     return EXIT_OK
 
 
+def _checkin_summary_line(entry: dict[str, Any]) -> str:
+    parts = [f"{entry.get('accountId', '-')}"]
+    checkin = entry.get('checkin') or {}
+    active = entry.get('active') or {}
+    refresh = entry.get('refresh') or {}
+    credits = entry.get('credits') or {}
+    if checkin:
+        parts.append(f"签到={checkin.get('status', '-')}")
+    if active:
+        growth = active.get('growth') or {}
+        text = f"活跃={active.get('status', '-')}"
+        if growth.get('tier'):
+            text += f"(连登{growth.get('days', '-')}天/{growth.get('tier')})"
+        parts.append(text)
+    if refresh.get('refreshed'):
+        parts.append('续期=已刷新')
+    elif refresh.get('reason') in ('refresh_failed', 'missing_refresh_token', 'secrets_unavailable'):
+        parts.append(f"续期失败({refresh.get('reason')})")
+    if credits.get('delta'):
+        parts.append(f"积分{credits['delta']:+d}")
+    if credits.get('remaining') is not None:
+        parts.append(f"余额={credits['remaining']}")
+    if entry.get('error'):
+        parts.append(f"错误={(entry['error'] or {}).get('message', '-')}")
+    return '  '.join(parts)
+
+
+def cmd_accounts_checkin(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    target = args.target or 'all'
+    with ApiClient(settings) as api:
+        if target == 'all':
+            accepted = api.post('/api/accounts/checkin')
+        else:
+            accepted = api.post(f'/api/accounts/{target}/checkin')
+        job_id = accepted.get('jobId', '')
+        if not as_json:
+            print(f'签到任务：{job_id}（等待完成…）')
+        job = _wait_job(api, job_id, timeout=600.0)
+
+    if as_json:
+        _print_json({'job': job})
+    result = job.get('result') or {}
+    entries = result.get('accounts') or []
+    if not as_json and job.get('status') != 'error':
+        for entry in entries:
+            print(_checkin_summary_line(entry))
+    if job.get('status') == 'error':
+        error = job.get('error') or {}
+        print(f"任务失败：{error.get('message') or job.get('message')}", file=sys.stderr)
+        return EXIT_ERROR
+    failed = int(result.get('failed') or 0)
+    if failed:
+        print(f'部分失败：{failed} 个账号', file=sys.stderr)
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
+def cmd_tasks_list(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.get(f'/api/jobs?limit={int(args.limit)}')
+    jobs = payload.get('jobs') or []
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    if not jobs:
+        print('还没有任务记录。')
+        return EXIT_OK
+    print(f"{'ID':<32} {'类型':<16} {'状态':<10} {'进度':<9} 创建时间")
+    for job in jobs:
+        progress = f"{job.get('progress', 0)}/{job.get('total', 0)}"
+        print(
+            f"{job.get('id', '-'):<32} {job.get('type', '-'):<16} {job.get('status', '-'):<10} "
+            f"{progress:<9} {job.get('createdAt', '-')}"
+        )
+    print(f'\n共 {len(jobs)} 条')
+    return EXIT_OK
+
+
+def cmd_settings_get(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        snapshot = api.get('/api/settings')
+    if as_json:
+        _print_json(snapshot)
+        return EXIT_OK
+    scheduler = snapshot.get('scheduler') or {}
+    for name in ('checkin', 'keepalive', 'active'):
+        task = scheduler.get(name) or {}
+        times = ','.join(task.get('times') or [])
+        print(f"scheduler.{name}.enabled = {'true' if task.get('enabled') else 'false'}")
+        print(f'scheduler.{name}.times   = {times}')
+    credits = snapshot.get('credits') or {}
+    print(f"credits.cacheTtlSec = {credits.get('cacheTtlSec')}")
+    print(f"credits.staleSec    = {credits.get('staleSec')}")
+    return EXIT_OK
+
+
+def _parse_setting_value(key: str, raw: str) -> Any:
+    text = raw.strip()
+    lowered = text.lower()
+    if lowered in ('true', 'false'):
+        return lowered == 'true'
+    if text.lstrip('-').isdigit():
+        return int(text)
+    if ',' in text:
+        return [part.strip() for part in text.split(',') if part.strip()]
+    if key.endswith('.times'):
+        return [text]  # 单个时刻也按数组提交
+    return text
+
+
+def _settings_patch(key: str, value: Any) -> dict[str, Any]:
+    parts = [part for part in key.split('.') if part]
+    if len(parts) < 2 or parts[0] not in ('scheduler', 'credits'):
+        raise CliError(f'设置键不合法：{key}（形如 scheduler.checkin.enabled）', code='invalid_request')
+    patch: dict[str, Any] = {}
+    cursor = patch
+    for part in parts[:-1]:
+        cursor = cursor.setdefault(part, {})
+    cursor[parts[-1]] = value
+    return patch
+
+
+def cmd_settings_set(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    value = _parse_setting_value(args.key, args.value)
+    patch = _settings_patch(args.key, value)
+    with ApiClient(settings) as api:
+        snapshot = api.request('PUT', '/api/settings', patch)
+    if as_json:
+        _print_json(snapshot)
+    else:
+        print(f'已更新 {args.key} = {value}')
+        scheduler = snapshot.get('scheduler') or {}
+        for name in ('checkin', 'keepalive', 'active'):
+            task = scheduler.get(name) or {}
+            print(f"  {name}: enabled={str(task.get('enabled')).lower()} times={','.join(task.get('times') or [])}")
+    return EXIT_OK
+
+
 def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     import uvicorn
 
@@ -331,6 +469,21 @@ def build_parser() -> argparse.ArgumentParser:
     credits = accounts_sub.add_parser('credits', help='刷新并查看积分')
     credits.add_argument('target', help='账号 id 或 all')
 
+    checkin = accounts_sub.add_parser('checkin', help='签到 + 活跃上报 + 连登奖励')
+    checkin.add_argument('target', nargs='?', default='all', help='账号 id 或 all（默认 all）')
+
+    tasks = sub.add_parser('tasks', help='任务记录')
+    tasks_sub = tasks.add_subparsers(dest='tasks_command', required=True)
+    tasks_list = tasks_sub.add_parser('list', help='最近的任务')
+    tasks_list.add_argument('--limit', type=int, default=20, help='条数（默认 20）')
+
+    settings_cmd = sub.add_parser('settings', help='运营设置（调度 / 积分）')
+    settings_sub = settings_cmd.add_subparsers(dest='settings_command', required=True)
+    settings_sub.add_parser('get', help='读取当前设置')
+    settings_set = settings_sub.add_parser('set', help='修改一项设置')
+    settings_set.add_argument('key', help='形如 scheduler.checkin.enabled')
+    settings_set.add_argument('value', help='新值（布尔/整数/逗号分隔列表）')
+
     serve = sub.add_parser('serve', help='启动本地服务')
     serve.add_argument('--host', default=None, help='监听地址（默认 127.0.0.1）')
     serve.add_argument('--port', type=int, default=None, help='监听端口（默认 7870）')
@@ -344,6 +497,10 @@ _HANDLERS = {
     ('accounts', 'login'): cmd_accounts_login,
     ('accounts', 'remove'): cmd_accounts_remove,
     ('accounts', 'credits'): cmd_accounts_credits,
+    ('accounts', 'checkin'): cmd_accounts_checkin,
+    ('tasks', 'list'): cmd_tasks_list,
+    ('settings', 'get'): cmd_settings_get,
+    ('settings', 'set'): cmd_settings_set,
     ('serve', None): cmd_serve,
 }
 
@@ -358,7 +515,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:  # argparse 的参数错误 → 契约里的退出码 1
         return EXIT_OK if exc.code == 0 else EXIT_ERROR
 
-    key = (getattr(args, 'command', None), getattr(args, 'accounts_command', None))
+    sub_command = (
+        getattr(args, 'accounts_command', None)
+        or getattr(args, 'tasks_command', None)
+        or getattr(args, 'settings_command', None)
+    )
+    key = (getattr(args, 'command', None), sub_command)
     handler = _HANDLERS.get(key)
     if handler is None:
         parser.print_help()

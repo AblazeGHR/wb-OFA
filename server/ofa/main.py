@@ -14,8 +14,10 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import accounts as accounts_api
 from .api import auth as auth_api
+from .api import checkin as checkin_api
 from .api import health as health_api
 from .api import jobs as jobs_api
+from .api import settings as settings_api
 from .api.deps import require_admin
 from .api.errors import install_exception_handlers
 from .config import Settings
@@ -36,6 +38,8 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
         app.state.runtime = active
         install_log_redaction()
         log.info('OFA 启动：data=%s', resolved.data_dir)
+        if owns_runtime:
+            await active.start()  # 调度器随服务启停
         try:
             yield
         finally:
@@ -51,6 +55,8 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(accounts_api.router, prefix='/api', dependencies=guarded)
     app.include_router(auth_api.router, prefix='/api', dependencies=guarded)
     app.include_router(jobs_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
 
     _mount_web(app, resolved)
     return app

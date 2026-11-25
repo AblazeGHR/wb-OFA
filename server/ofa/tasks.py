@@ -1,0 +1,141 @@
+"""任务编排：把签到/活跃/保活包成 job（进度、去重、并发控制）。
+
+API、CLI（走 API）与调度器共用这一层，保证三条入口的语义一致：
+
+- 去重键 `任务:目标`：同一账号的签到不会被重复提交；全账号任务同理；
+- 每账号互斥：签到与保活即便同时被触发，也不会并行操作同一个账号；
+- 进度：全账号任务 `total` 为账号数，逐号 `progress`。
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .accounts.checkin import CheckinService
+from .accounts.refresh import TokenRefresher
+from .accounts.store import AccountStore
+from .jobs import JobHandle, JobService
+from .locks import AccountLocks
+
+log = logging.getLogger(__name__)
+
+TASK_CHECKIN = 'checkin'
+TASK_ACTIVE = 'active'
+TASK_KEEPALIVE = 'keepalive'
+TASK_NAMES = (TASK_CHECKIN, TASK_KEEPALIVE, TASK_ACTIVE)
+
+JOB_TYPES = {
+    TASK_CHECKIN: 'checkin.run',
+    TASK_ACTIVE: 'active.run',
+    TASK_KEEPALIVE: 'keepalive.run',
+}
+
+
+class TaskService:
+    def __init__(
+        self,
+        jobs: JobService,
+        store: AccountStore,
+        checkin: CheckinService,
+        refresher: TokenRefresher,
+        locks: AccountLocks | None = None,
+    ) -> None:
+        self.jobs = jobs
+        self.store = store
+        self.checkin = checkin
+        self.refresher = refresher
+        self.locks = locks or AccountLocks()
+
+    # ── 提交 ─────────────────────────────────────────────
+    def submit(self, name: str, account_id: str | None = None) -> tuple[str | None, bool]:
+        """提交任务，返回 (jobId, 是否新建)。参数非法时返回 (None, False)。"""
+        if name not in TASK_NAMES:
+            raise ValueError(f'未知任务：{name}')
+        if name == TASK_KEEPALIVE and account_id:
+            raise ValueError('保活是全局任务，不支持指定单账号')
+
+        accounts = self._target_accounts(account_id)
+        if account_id and not accounts:
+            return None, False
+        job_type = JOB_TYPES[name]
+        dedupe_key = f'{job_type}:{account_id or "all"}'
+        runner = self._make_runner(name, account_id, accounts)
+        return self.jobs.submit(
+            job_type,
+            runner,
+            dedupe_key=dedupe_key,
+            total=len(accounts),
+            accounts=accounts,
+            message='排队中',
+        )
+
+    def submit_checkin(self, account_id: str | None = None) -> tuple[str | None, bool]:
+        return self.submit(TASK_CHECKIN, account_id)
+
+    def submit_active(self) -> tuple[str | None, bool]:
+        return self.submit(TASK_ACTIVE, None)
+
+    def submit_keepalive(self) -> tuple[str | None, bool]:
+        return self.submit(TASK_KEEPALIVE, None)
+
+    # ── 运行体 ───────────────────────────────────────────
+    def _make_runner(self, name: str, account_id: str | None, accounts: list[str]):
+        if name == TASK_KEEPALIVE:
+            return self._run_keepalive
+        if account_id:
+            async def runner(handle: JobHandle) -> dict[str, Any]:
+                handle.set_total(1)
+                handle.enter_account(account_id)
+                try:
+                    # 单账号签到只做签到：活跃上报是独立任务（active.*），
+                    # 不该被一次「签到」按钮顺带触发。
+                    result = await self.checkin.run_account(
+                        account_id, tasks=('checkin',), source='api'
+                    )
+                finally:
+                    handle.exit_account(account_id)
+                handle.set_progress(1, '完成')
+                return {
+                    'accounts': [result],
+                    'ok': 1 if result.get('ok') else 0,
+                    'failed': 0 if result.get('ok') else 1,
+                    'total': 1,
+                    'tasks': ['checkin'],
+                }
+
+            return runner
+
+        tasks = ('checkin',) if name == TASK_CHECKIN else ('active',)
+
+        async def runner(handle: JobHandle) -> dict[str, Any]:
+            return await self.checkin.run_all(tasks=tasks, handle=handle, source='api')
+
+        return runner
+
+    async def _run_keepalive(self, handle: JobHandle) -> dict[str, Any]:
+        accounts = self._target_accounts(None)
+        handle.set_total(len(accounts))
+        results: list[dict[str, Any]] = []
+        for index, account_id in enumerate(accounts, start=1):
+            handle.enter_account(account_id)
+            try:
+                async with self.locks.hold(account_id):
+                    results.append(await self.refresher.ensure_fresh(account_id))
+            finally:
+                handle.exit_account(account_id)
+            handle.set_progress(index, f'{index}/{len(accounts)}')
+        refreshed = sum(1 for item in results if item.get('refreshed'))
+        failed = sum(1 for item in results if not item.get('ok'))
+        return {
+            'accounts': results,
+            'checked': len(results),
+            'refreshed': refreshed,
+            'failed': failed,
+            'total': len(results),
+        }
+
+    # ── 内部 ─────────────────────────────────────────────
+    def _target_accounts(self, account_id: str | None) -> list[str]:
+        if account_id:
+            return [account_id] if self.store.get_row(account_id) is not None else []
+        return [item['id'] for item in self.store.list_public() if item['status'] != 'disabled']

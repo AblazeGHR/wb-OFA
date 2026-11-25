@@ -93,6 +93,7 @@ def delete_account(account_id: str, runtime: Runtime = Depends(get_runtime)) -> 
         raise ApiError(404, 'account_not_found', '账号不存在')
     runtime.store.audit('account.delete', target=account_id)
     runtime.credits.invalidate(account_id)
+    runtime.locks.purge(account_id)
     return {'deleted': True, 'id': account_id}
 
 

@@ -1,4 +1,4 @@
-"""运行时装配：把 DB、账号库、登录、积分、任务接成一个对象。
+"""运行时装配：把 DB、账号库、登录、积分、任务、调度接成一个对象。
 
 API 层与 CLI 都只依赖 `Runtime`，避免各处自己 new 客户端导致连接/缓存打架。
 """
@@ -7,13 +7,21 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from .accounts.checkin import CheckinService
 from .accounts.login import LoginService
+from .accounts.refresh import TokenRefresher
 from .accounts.store import AccountStore
 from .config import Settings
 from .db import Database
 from .jobs import JobService
+from .locks import AccountLocks
+from .scheduler import Scheduler
+from .settings_store import SettingsStore
+from .tasks import TaskService
 from .tencent.auth import AuthClient
+from .tencent.checkin import CheckinClient
 from .tencent.credits import CreditsClient, CreditsService
+from .tencent.refresh import RefreshClient
 
 
 @dataclass
@@ -25,6 +33,12 @@ class Runtime:
     credits: CreditsService
     jobs: JobService
     login: LoginService
+    settings_store: SettingsStore
+    refresher: TokenRefresher
+    checkin: CheckinService
+    tasks: TaskService
+    scheduler: Scheduler
+    locks: AccountLocks
     started_at: float = field(default_factory=time.monotonic)
 
     @classmethod
@@ -32,12 +46,30 @@ class Runtime:
         settings.ensure_dirs()
         db = Database(settings.db_path, settings.migrations_dir)
         db.migrate()
-        store = AccountStore(db, settings)
+        settings_store = SettingsStore(db)
+        store = AccountStore(db, settings, stale_sec_provider=settings_store.credits_stale_sec)
         auth = AuthClient(settings)
-        credits = CreditsService(store, settings, CreditsClient(settings, auth))
+        credits = CreditsService(
+            store,
+            settings,
+            CreditsClient(settings, auth),
+            ttl_provider=settings_store.credits_cache_ttl_sec,
+        )
         jobs = JobService(db, settings)
         jobs.recover_stale()
         login = LoginService(db, store, settings, auth)
+        locks = AccountLocks()
+        refresher = TokenRefresher(store, settings, RefreshClient(settings, auth))
+        checkin = CheckinService(
+            store,
+            settings,
+            credits,
+            refresher,
+            CheckinClient(settings, auth),
+            locks,
+        )
+        tasks = TaskService(jobs, store, checkin, refresher, locks)
+        scheduler = Scheduler(tasks, settings_store, jobs)
         return cls(
             settings=settings,
             db=db,
@@ -46,15 +78,28 @@ class Runtime:
             credits=credits,
             jobs=jobs,
             login=login,
+            settings_store=settings_store,
+            refresher=refresher,
+            checkin=checkin,
+            tasks=tasks,
+            scheduler=scheduler,
+            locks=locks,
         )
 
     def uptime_sec(self) -> int:
         return int(max(0.0, time.monotonic() - self.started_at))
 
+    async def start(self) -> None:
+        """启动后台调度器（仅服务进程需要；测试可自行决定是否调用）。"""
+        await self.scheduler.start()
+
     async def aclose(self) -> None:
-        """关闭顺序：任务 → 上游连接 → DB。关闭阶段的异常不向外抛（进程在退出）。"""
+        """关闭顺序：调度器 → 任务 → 上游连接 → DB。关闭阶段的异常不向外抛。"""
         import contextlib
 
+        with contextlib.suppress(Exception):
+            await self.scheduler.stop()
+        self.scheduler.close()
         with contextlib.suppress(Exception):
             await self.jobs.shutdown()
         with contextlib.suppress(Exception):

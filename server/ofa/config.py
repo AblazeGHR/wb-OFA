@@ -22,6 +22,21 @@ REPO_ROOT = SERVER_ROOT.parent
 DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 7870
 
+# sidecar（本机切号进程）：只绑回环，内部 HTTP
+DEFAULT_SIDECAR_HOST = '127.0.0.1'
+DEFAULT_SIDECAR_PORT = 7871
+DEFAULT_SIDECAR_CONNECT_TIMEOUT_SEC = 2.0
+DEFAULT_SIDECAR_READ_TIMEOUT_SEC = 30.0
+DEFAULT_SIDECAR_HEALTH_ATTEMPTS = 3
+DEFAULT_SWITCH_TIMEOUT_SEC = 600.0  # 单次切号上限 10 分钟（契约）
+DEFAULT_SWITCH_POLL_SEC = 0.4
+
+
+def default_sidecar_bin(repo_root: Path | None = None) -> Path:
+    """默认 sidecar 可执行文件：`<repo>/sidecar/target/release/ofa-sidecar[.exe]`。"""
+    name = 'ofa-sidecar.exe' if os.name == 'nt' else 'ofa-sidecar'
+    return Path(repo_root or REPO_ROOT) / 'sidecar' / 'target' / 'release' / name
+
 # 扫码登录流程有效期（秒）。契约示例给出 5 分钟（22:00 → 22:05）。
 # 参考实现 workbuddy-manager 放宽到 900 秒以兼容「手机号 + 短信验证码」登录，
 # 那不在 M1 范围，这里按契约取 300，可用 OFA_LOGIN_FLOW_TTL 覆盖。
@@ -35,6 +50,17 @@ DEFAULT_CREDITS_STALE_SEC = 300
 DEFAULT_HTTP_TIMEOUT_SEC = 10.0
 DEFAULT_HTTP_CONNECT_TIMEOUT_SEC = 3.0
 DEFAULT_POLL_INTERVAL_MS = 1500
+
+
+def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
+    raw = (env.get(key) or '').strip().lower()
+    if not raw:
+        return default
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    if raw in ('0', 'false', 'no', 'off'):
+        return False
+    return default
 
 
 def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
@@ -65,6 +91,16 @@ class Settings:
     poll_interval_ms: int = DEFAULT_POLL_INTERVAL_MS
     repo_root: Path = REPO_ROOT
     migrations_dir: Path = PACKAGE_ROOT / 'migrations'
+    # ── sidecar（切号 / 客户端探测 / 会话代理）──────────────
+    sidecar_host: str = DEFAULT_SIDECAR_HOST
+    sidecar_port: int = DEFAULT_SIDECAR_PORT
+    sidecar_bin: Path | None = None
+    sidecar_autostart: bool = True
+    sidecar_connect_timeout_sec: float = DEFAULT_SIDECAR_CONNECT_TIMEOUT_SEC
+    sidecar_read_timeout_sec: float = DEFAULT_SIDECAR_READ_TIMEOUT_SEC
+    sidecar_health_attempts: int = DEFAULT_SIDECAR_HEALTH_ATTEMPTS
+    switch_timeout_sec: float = DEFAULT_SWITCH_TIMEOUT_SEC
+    switch_poll_sec: float = DEFAULT_SWITCH_POLL_SEC
 
     # ── 派生路径 ──────────────────────────────────────────
     @property
@@ -75,6 +111,15 @@ class Settings:
     def web_dist(self) -> Path:
         """前端构建产物目录；存在时由主服务静态托管。"""
         return Path(self.repo_root) / 'web' / 'dist'
+
+    @property
+    def sidecar_base_url(self) -> str:
+        return f'http://{self.sidecar_host}:{self.sidecar_port}'
+
+    @property
+    def sidecar_binary(self) -> Path:
+        """实际使用的 sidecar 可执行文件（OFA_SIDECAR_BIN 优先）。"""
+        return Path(self.sidecar_bin) if self.sidecar_bin else default_sidecar_bin(self.repo_root)
 
     def ensure_dirs(self) -> None:
         Path(self.data_dir).mkdir(parents=True, exist_ok=True)
@@ -98,4 +143,16 @@ class Settings:
             admin_token=token,
             login_flow_ttl_sec=_env_int(environ, 'OFA_LOGIN_FLOW_TTL', DEFAULT_LOGIN_FLOW_TTL_SEC),
             credits_cache_ttl_sec=_env_int(environ, 'OFA_CREDITS_TTL', DEFAULT_CREDITS_CACHE_TTL_SEC),
+            sidecar_host=(environ.get('OFA_SIDECAR_HOST') or '').strip() or DEFAULT_SIDECAR_HOST,
+            sidecar_port=_env_int(environ, 'OFA_SIDECAR_PORT', DEFAULT_SIDECAR_PORT),
+            sidecar_bin=_env_path(environ, 'OFA_SIDECAR_BIN'),
+            sidecar_autostart=_env_bool(environ, 'OFA_SIDECAR_AUTOSTART', True),
+            switch_timeout_sec=float(
+                _env_int(environ, 'OFA_SWITCH_TIMEOUT', int(DEFAULT_SWITCH_TIMEOUT_SEC))
+            ),
         )
+
+
+def _env_path(env: Mapping[str, str], key: str) -> Path | None:
+    raw = (env.get(key) or '').strip()
+    return Path(raw).expanduser() if raw else None

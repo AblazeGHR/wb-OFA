@@ -144,3 +144,41 @@ class AppSettings(BaseModel):
 
     scheduler: SchedulerSettings
     credits: CreditsSettings
+
+
+class SwitchOptions(BaseModel):
+    copySessions: bool = False
+    restart: bool = True
+
+
+SwitchTarget = Literal['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains', 'all']
+
+
+class SwitchRequest(BaseModel):
+    target: SwitchTarget
+    accountId: str
+    options: SwitchOptions = Field(default_factory=SwitchOptions)
+
+
+class ClientsResponse(BaseModel):
+    """`/api/clients`：透传 sidecar 的客户端探测结果 + 主服务侧的 sidecar 状态。"""
+
+    clients: list[dict[str, Any]]
+    probedAt: str | None = None
+    sidecar: Literal['down', 'ready'] = 'down'
+
+
+SessionsClient = Literal['workbuddy', 'ide']
+
+
+class SessionsCopyOptions(BaseModel):
+    restart: bool = True
+
+
+class SessionsCopyRequest(BaseModel):
+    fromAccountId: str
+    toAccountId: str
+    client: SessionsClient
+    sessionIds: list[str] = Field(default_factory=list)
+    options: SessionsCopyOptions = Field(default_factory=SessionsCopyOptions)
+    roots: list[str] = Field(default_factory=list)

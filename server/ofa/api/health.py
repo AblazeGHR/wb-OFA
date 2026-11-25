@@ -16,5 +16,5 @@ def health(runtime: Runtime = Depends(get_runtime)) -> dict:
         'ok': True,
         'version': runtime.settings.version,
         'uptimeSec': runtime.uptime_sec(),
-        'sidecar': 'down',
+        'sidecar': runtime.sidecar_status(),
     }

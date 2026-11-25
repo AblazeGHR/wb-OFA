@@ -122,11 +122,15 @@ class JobService:
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落成结构化错误
             code = getattr(exc, 'code', 'internal_error')
             message = scrub(getattr(exc, 'message', None) or f'{type(exc).__name__}: {exc}')
+            error: dict[str, Any] = {'code': str(code), 'message': message[:500]}
+            details = getattr(exc, 'details', None)
+            if isinstance(details, dict) and details:
+                error['details'] = details
             self._update(
                 job_id,
                 status='error',
                 message=message[:500],
-                error={'code': str(code), 'message': message[:500]},
+                error=error,
                 finished=True,
             )
             log.warning('任务失败 id=%s code=%s', job_id, code)
@@ -181,6 +185,13 @@ class JobService:
                 'SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?', (limit,)
             )
         return [self._payload(row) for row in rows]
+
+    def active_for(self, dedupe_key: str) -> str | None:
+        """该去重键是否有在跑的任务（切号互斥用）。"""
+        job_id = self._dedupe.get(dedupe_key)
+        if job_id and self._status_of(job_id) in ACTIVE_STATUSES:
+            return job_id
+        return None
 
     def is_account_busy(self, account_id: str) -> bool:
         for job_id, accounts in list(self._targets.items()):

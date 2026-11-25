@@ -22,7 +22,14 @@ MIGRATIONS = PACKAGE_ROOT / 'migrations'
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
-    return Settings(data_dir=tmp_path / 'data', repo_root=tmp_path, migrations_dir=MIGRATIONS)
+    # sidecar 默认不自动拉起：测试用 respx 直接 mock 内部 HTTP，不依赖真实二进制
+    return Settings(
+        data_dir=tmp_path / 'data',
+        repo_root=tmp_path,
+        migrations_dir=MIGRATIONS,
+        sidecar_autostart=False,
+        switch_poll_sec=0.05,
+    )
 
 
 @pytest.fixture

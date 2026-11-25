@@ -141,3 +141,12 @@ def test_install_log_redaction_is_idempotent() -> None:
     formatters = [item.formatter for item in logger.handlers]
     assert sum(isinstance(item, ScrubbingFormatter) for item in formatters) == 1
     logger.handlers.clear()
+
+
+def test_install_log_redaction_quiets_httpx_urls(monkeypatch) -> None:
+    import logging as logging_module
+
+    httpx_logger = logging_module.getLogger('httpx')
+    monkeypatch.setattr(httpx_logger, 'level', logging_module.INFO)
+    install_log_redaction(['ofa.test.silence'])
+    assert httpx_logger.level == logging_module.WARNING

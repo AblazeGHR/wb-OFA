@@ -186,6 +186,12 @@ def install_log_redaction(
         for item in loggers:
             targets.append(item if isinstance(item, logging.Logger) else logging.getLogger(item))
 
+    # httpx 的 INFO 日志会把完整 URL（含 uid / state 这类查询参数）写进日志。
+    # 默认压到 WARNING：需要的排障信息我们自己用脱敏后的语句打。
+    httpx_logger = logging.getLogger('httpx')
+    if httpx_logger.level in (logging.NOTSET, logging.DEBUG, logging.INFO):
+        httpx_logger.setLevel(logging.WARNING)
+
     shared = RedactingFilter(secrets)
     for logger in targets:
         if not any(isinstance(f, RedactingFilter) for f in logger.filters):

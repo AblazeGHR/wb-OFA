@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
 import {
-  formatCredits,
+  formatCreditAmount,
   formatCreditsAge,
   formatDateTime,
   statusLabel,
@@ -68,8 +68,13 @@ function AccountTableRow({ account, onDelete }: RowProps) {
         <Badge tone={statusTone(account.status)}>{statusLabel(account.status)}</Badge>
       </div>
 
-      <div role="cell" className="truncate tabular-nums text-slate-700 dark:text-slate-200">
-        {formatCredits(credits)}
+      <div role="cell" className="min-w-0">
+        <div className="truncate text-[13px] font-medium tabular-nums text-slate-700 dark:text-slate-200">
+          {formatCreditAmount(credits?.remaining)}
+        </div>
+        <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
+          {credits ? `${credits.packages?.length ?? 0} 个积分包` : '未查询'}
+        </div>
       </div>
 
       <div role="cell" className="truncate tabular-nums text-slate-500 dark:text-slate-400">

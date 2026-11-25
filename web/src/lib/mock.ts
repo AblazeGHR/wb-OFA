@@ -41,6 +41,7 @@ import type {
   GatewaySettings,
   KeyView,
   ModelItem,
+  RateLimitAccount,
   PlaygroundChatRequest,
   RequestLogEntry,
   StatsDailyPoint,
@@ -85,6 +86,10 @@ export interface MockOptions {
   clients?: ClientProbe[]
   /** 模拟 sidecar 未启动：clients/switch/sessions 全部 503 sidecar_unavailable。 */
   sidecarDown?: boolean
+  /** 覆盖模型限额台账；不传则生成 Ablaze/Nova 两组样例。 */
+  rateLimits?: RateLimitAccount[]
+  /** 强制切号任务返回 restartRequired（验证 CLI 重启提示）。 */
+  switchRestartRequired?: boolean
   /** 生成多少条会话（按 client）。 */
   sessionCounts?: Partial<Record<SessionsClient, number>>
   /** 覆盖会话 id（用于复制结果 copied/already/error 的确定性断言）。 */
@@ -136,6 +141,9 @@ interface MockState {
   settings: Settings
   clients: ClientProbe[]
   sidecarDown: boolean
+  rateLimits: RateLimitAccount[]
+  rateLimitScannedAt: number
+  switchRestartRequired: boolean
   sessions: Map<string, SessionSummary[]>
   sessionCounts: { workbuddy: number; ide: number; vscode: number }
   sessionIds: Partial<Record<SessionsClient, string[]>>
@@ -172,7 +180,7 @@ function defaultClients(): ClientProbe[] {
   return [
     { target: 'workbuddy', installed: true, running: true, runningKnown: true, accountId: null, version: '5.5.3', supported: true },
     { target: 'ide', installed: true, running: false, runningKnown: true, accountId: null, version: '1.2.0', supported: true },
-    { target: 'cli', installed: true, running: false, runningKnown: true, accountId: null, version: '0.9.4', supported: true },
+    { target: 'cli', installed: true, running: false, runningKnown: true, accountId: 'acc_mock_ai_01', version: '0.9.4', supported: true },
     { target: 'vscode', installed: false, running: false, runningKnown: true, accountId: null, version: null, supported: true },
     {
       target: 'jetbrains',
@@ -252,6 +260,27 @@ function errorBody(code: string, message: string, details?: Record<string, unkno
   return { error: { code, message, ...(details ? { details } : {}) } }
 }
 
+function defaultRateLimits(): RateLimitAccount[] {
+  const now = nowMs()
+  return [
+    {
+      accountId: 'acc_mock_cn_01',
+      limited: [
+        { model: 'hunyuan-large', resetAt: now + minutes(45), firstSeenAt: now - hours(1), hitCount: 3 },
+        { model: 'hunyuan-turbo', resetAt: now + minutes(134), firstSeenAt: now - hours(2), hitCount: 1 },
+        // 已恢复：卡片应自动过滤，用于验证“过期自动消失”
+        { model: 'gpt-4o', resetAt: now - minutes(5), firstSeenAt: now - hours(3), hitCount: 2 },
+      ],
+    },
+    {
+      accountId: 'acc_mock_ai_01',
+      limited: [
+        { model: 'claude-sonnet-4', resetAt: now + minutes(8), firstSeenAt: now - minutes(40), hitCount: 1 },
+      ],
+    },
+  ]
+}
+
 function defaultAccounts(): Account[] {
   const now = nowMs()
   return [
@@ -265,10 +294,40 @@ function defaultAccounts(): Account[] {
       credits: {
         remaining: 1234,
         capacity: 2000,
-        soonestExpireAt: new Date(now + days(3)).toISOString(),
+        soonestExpireAt: new Date(now + days(2)).toISOString(),
         updatedAt: new Date(now - 12_000).toISOString(),
         stale: false,
         error: null,
+        packages: [
+          {
+            remaining: 661.61,
+            capacity: 661.61,
+            expireAt: new Date(now + days(2)).toISOString(),
+            label: '版本基础用量',
+            status: 'expiring',
+          },
+          {
+            remaining: 300,
+            capacity: 838.39,
+            expireAt: new Date(now + days(5)).toISOString(),
+            label: '版本赠送用量',
+            status: 'expiring',
+          },
+          {
+            remaining: 200,
+            capacity: 300,
+            expireAt: new Date(now + days(12)).toISOString(),
+            label: '平台奖励积分',
+            status: 'active',
+          },
+          {
+            remaining: 72.39,
+            capacity: 200,
+            expireAt: new Date(now + days(20)).toISOString(),
+            label: '活动奖励积分',
+            status: 'active',
+          },
+        ],
       },
       lastCheckinAt: new Date(now - hours(6)).toISOString(),
       createdAt: new Date(now - days(5)).toISOString(),
@@ -288,6 +347,36 @@ function defaultAccounts(): Account[] {
         updatedAt: new Date(now - minutes(26)).toISOString(),
         stale: true,
         error: null,
+        packages: [
+          {
+            remaining: 60.94,
+            capacity: 60.94,
+            expireAt: new Date(now + days(1)).toISOString(),
+            label: '平台奖励积分',
+            status: 'expiring',
+          },
+          {
+            remaining: 100,
+            capacity: 100,
+            expireAt: new Date(now + days(2)).toISOString(),
+            label: '平台奖励积分',
+            status: 'expiring',
+          },
+          {
+            remaining: 319.06,
+            capacity: 339.06,
+            expireAt: new Date(now + days(8)).toISOString(),
+            label: '版本赠送用量',
+            status: 'active',
+          },
+          {
+            remaining: 0,
+            capacity: 100,
+            expireAt: new Date(now - days(1)).toISOString(),
+            label: '过期限时包',
+            status: 'expired',
+          },
+        ],
       },
       lastCheckinAt: new Date(now - days(1) - hours(2)).toISOString(),
       createdAt: new Date(now - days(11)).toISOString(),
@@ -324,6 +413,9 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     settings: structuredClone(options.settings ?? DEFAULT_SETTINGS),
     clients: structuredClone(options.clients ?? defaultClients()),
     sidecarDown: options.sidecarDown ?? false,
+    rateLimits: structuredClone(options.rateLimits ?? defaultRateLimits()),
+    rateLimitScannedAt: nowMs(),
+    switchRestartRequired: options.switchRestartRequired ?? false,
     sessions: new Map(),
     sessionCounts: {
       workbuddy: options.sessionCounts?.workbuddy ?? 12,
@@ -463,6 +555,19 @@ function applyCreditRefresh(account: Account): void {
     updatedAt: fetchedAt,
     stale: false,
     error: null,
+    packages:
+      previous?.packages ??
+      (remaining === null
+        ? []
+        : [
+            {
+              remaining,
+              capacity: capacity ?? remaining,
+              expireAt: soonestExpireAt,
+              label: '首次查询赠送',
+              status: 'active',
+            },
+          ]),
   }
   account.updatedAt = fetchedAt
 }
@@ -533,12 +638,19 @@ function finishJob(jobState: MockJobState): void {
   if (job.type === 'switch.run') {
     const target = String(meta?.target ?? '')
     const accountId = String(meta?.accountId ?? '')
+    const restartRequired =
+      state.switchRestartRequired ||
+      (meta?.restart === false && (target === 'cli' || target === 'ide'))
     job.result = {
       ok: true,
       target,
       accountId,
+      restartRequired,
       sidecarJobId: `sjob_${job.id}`,
-      sidecar: { status: 'done', result: { ok: true, target, uidMasked: 'u***mock' } },
+      sidecar: {
+        status: 'done',
+        result: { ok: true, target, uidMasked: 'u***mock', restartRequired },
+      },
     }
     // 切号成功后，探测结果里的当前账号随之更新，clients 回源能看到变化
     for (const client of state.clients) {
@@ -1046,7 +1158,13 @@ function handleSwitch(body: unknown): MockResult {
       return { status: 409, body: errorBody('switch_in_progress', '已有切换任务在执行') }
     }
   }
-  const jobState = createJob([accountId], 'switch.run', { target, accountId }, '切号中', 100)
+  const jobState = createJob(
+    [accountId],
+    'switch.run',
+    { target, accountId, restart: payload.options?.restart !== false },
+    '切号中',
+    100,
+  )
   return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
 }
 
@@ -1210,6 +1328,17 @@ function handleRequest(request: MockRequest): MockResult {
 
   if (path === '/api/clients' && method === 'GET') {
     return handleClients()
+  }
+
+  if (path === '/api/rate-limits' && method === 'GET') {
+    return {
+      status: 200,
+      body: {
+        scannedAt: state.rateLimitScannedAt,
+        source: 'gateway',
+        accounts: state.rateLimits,
+      },
+    }
   }
 
   if (path === '/api/switch' && method === 'POST') {

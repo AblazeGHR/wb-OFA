@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountsPage from './AccountsPage'
 import { ToastProvider } from '../ui/toast'
 import { resetMock, mockAccounts, mockCheckinLogs, mockRequests } from '../../lib/mock'
+import { ApiError, api } from '../../lib/api'
 
 function renderAccountsPage() {
   const queryClient = new QueryClient({
@@ -43,7 +44,8 @@ describe('账号页 · 有数据', () => {
     expect(within(fresh).getByText('Ablaze')).toBeInTheDocument()
     expect(within(fresh).getByText('国内版')).toBeInTheDocument()
     expect(within(fresh).getByText('正常')).toBeInTheDocument()
-    expect(within(fresh).getByText('1,234 / 2,000')).toBeInTheDocument()
+    expect(within(fresh).getByText('1,234')).toBeInTheDocument()
+    expect(within(fresh).getByText('4 个积分包')).toBeInTheDocument()
     expect(within(fresh).getByText(/秒前|刚刚/)).toBeInTheDocument()
   })
 
@@ -51,7 +53,7 @@ describe('账号页 · 有数据', () => {
     renderAccountsPage()
 
     const stale = await screen.findByTestId('account-card-acc_mock_ai_01')
-    expect(within(stale).getByText(/已过期/)).toBeInTheDocument()
+    expect(within(stale).getAllByText(/已过期/).length).toBeGreaterThan(0)
 
     const relogin = screen.getByTestId('account-card-acc_mock_cn_02')
     expect(within(relogin).getByText('需重新登录')).toBeInTheDocument()
@@ -223,5 +225,108 @@ describe('账号页 · 切换入口', () => {
 
     expect(await screen.findByTestId('switch-account')).toHaveValue('acc_mock_ai_01')
     expect(screen.getByTestId('switch-target')).toHaveValue('workbuddy')
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('账号页 · 新版布局', () => {
+  it('标题带计数胶囊，卡片按 lg 双列网格', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    expect(screen.getByTestId('accounts-count')).toHaveTextContent('3')
+    expect(screen.getByTestId('accounts-count')).toHaveAttribute('aria-label', '3 个账号')
+    expect(screen.getByTestId('accounts-cards').className).toContain('lg:grid-cols-2')
+  })
+
+  it('卡片头展示五端图标与限额 chip', async () => {
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    expect(within(card).getAllByTestId(/^client-mark-/)).toHaveLength(5)
+    // mock：Ablaze 有 2 个未恢复的受限模型
+    expect(within(card).getByTestId('rate-limit-count')).toHaveTextContent('2')
+  })
+
+  it('省略号菜单保留 SwitchDialog 入口', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByTestId('account-menu-acc_mock_cn_01'))
+    fireEvent.click(screen.getByTestId('menu-switch-acc_mock_cn_01'))
+
+    expect(await screen.findByTestId('switch-account')).toHaveValue('acc_mock_cn_01')
+  })
+})
+
+describe('账号页 · 图标直连切号', () => {
+  it('点击图标提交 target/accountId/restart，成功后回源当前端', async () => {
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    const workbuddy = within(card).getByTestId('client-mark-workbuddy')
+    expect(workbuddy).not.toHaveAttribute('data-active')
+
+    fireEvent.click(workbuddy)
+
+    await waitFor(() => {
+      const posts = mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/switch',
+      )
+      expect(posts).toHaveLength(1)
+      expect(posts[0].body).toMatchObject({
+        target: 'workbuddy',
+        accountId: 'acc_mock_cn_01',
+        options: { restart: true },
+      })
+    })
+
+    // 进行中再点另一个端：全局禁用，不产生第二个请求
+    fireEvent.click(within(card).getByTestId('client-mark-ide'))
+    expect(
+      mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/switch',
+      ),
+    ).toHaveLength(1)
+
+    expect(await screen.findByText('切号完成', {}, { timeout: 6_000 })).toBeInTheDocument()
+    await waitFor(
+      () =>
+        expect(within(card).getByTestId('client-mark-workbuddy')).toHaveAttribute(
+          'data-active',
+          'true',
+        ),
+      { timeout: 6_000 },
+    )
+  })
+
+  it('sidecar 不可用时给出 503 文案的 toast', async () => {
+    renderAccountsPage()
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+
+    vi.spyOn(api, 'switchAccount').mockRejectedValueOnce(
+      new ApiError(503, 'sidecar_unavailable', 'sidecar 未运行'),
+    )
+
+    fireEvent.click(within(card).getByTestId('client-mark-ide'))
+
+    expect(
+      await screen.findByText(/sidecar 未运行/, {}, { timeout: 3_000 }),
+    ).toBeInTheDocument()
+  })
+
+  it('CLI 返回 restartRequired 时提示重启会话', async () => {
+    resetMock({ enabled: true, latencyMs: 0, pollIntervalMs: 20, switchRestartRequired: true })
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(within(card).getByTestId('client-mark-cli'))
+
+    expect(
+      await screen.findByText(/请重启 CLI 会话/, {}, { timeout: 6_000 }),
+    ).toBeInTheDocument()
   })
 })

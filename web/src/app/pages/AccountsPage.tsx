@@ -1,10 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { describeError, isUnauthorized } from '../../lib/api'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
 import { formatRelative } from '../../lib/format'
-import type { Account } from '../../lib/types'
-import { Badge } from '../ui/Badge'
+import type { Account, ClientTarget } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { AccountsSkeleton } from '../ui/Skeleton'
 import { IconAlert, IconCheck, IconGrid, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
@@ -15,6 +14,9 @@ import { useAccounts } from '../../features/accounts/queries'
 import { LoginDialog } from '../../features/auth/LoginDialog'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 import { SwitchDialog } from '../../features/switch/SwitchDialog'
+import { useDirectSwitch } from '../../features/switch/useDirectSwitch'
+import { useClients } from '../../features/clients/queries'
+import { rateLimitsByAccount, useRateLimits } from '../../features/accounts/rate-limits'
 import { JobProgressBanner } from '../../features/jobs/JobProgressBanner'
 import { useAccountJob } from '../../features/jobs/useAccountJob'
 import { useJobToast, useStartErrorToast } from '../../features/jobs/useJobToast'
@@ -49,8 +51,20 @@ export default function AccountsPage() {
   const refreshAll = useAccountJob('credits')
   const checkinAll = useAccountJob('checkin')
   const now = useNow()
+  const clientsQuery = useClients()
+  const rateLimitsQuery = useRateLimits()
+  const directSwitch = useDirectSwitch()
 
   const accounts = data?.accounts ?? []
+  const probes = clientsQuery.data?.clients ?? []
+  const rateLimits = useMemo(
+    () => rateLimitsByAccount(rateLimitsQuery.data),
+    [rateLimitsQuery.data],
+  )
+
+  const handleDirectSwitch = (account: Account, target: ClientTarget) => {
+    directSwitch.start(account.id, target)
+  }
 
   useJobToast(refreshAll.job, '积分刷新完成')
   useJobToast(checkinAll.job, '签到完成')
@@ -63,11 +77,17 @@ export default function AccountsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">账号</h1>
-            {accounts.length > 0 ? <Badge tone="neutral">{accounts.length}</Badge> : null}
+            <span
+              data-testid="accounts-count"
+              aria-label={`${accounts.length} 个账号`}
+              className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-slate-100 px-1.5 text-[11px] font-medium tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              {accounts.length}
+            </span>
             {isFetching && !isPending ? (
               <span className="text-[11px] text-slate-400 dark:text-slate-500">同步中…</span>
             ) : null}
@@ -79,12 +99,8 @@ export default function AccountsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="flex items-center rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900"
-            role="group"
-            aria-label="切换视图"
-          >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1" role="group" aria-label="切换视图">
             <button
               type="button"
               aria-pressed={view === 'cards'}
@@ -92,10 +108,10 @@ export default function AccountsPage() {
               title="卡片视图"
               onClick={() => changeView('cards')}
               className={cn(
-                'grid h-7 w-8 place-items-center rounded-md transition-colors',
+                'grid size-9 place-items-center rounded-lg border transition-colors',
                 view === 'cards'
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
-                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200',
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+                  : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:hover:text-slate-200',
               )}
             >
               <IconGrid />
@@ -107,26 +123,27 @@ export default function AccountsPage() {
               title="表格视图"
               onClick={() => changeView('table')}
               className={cn(
-                'grid h-7 w-8 place-items-center rounded-md transition-colors',
+                'grid size-9 place-items-center rounded-lg border transition-colors',
                 view === 'table'
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
-                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200',
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+                  : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:hover:text-slate-200',
               )}
             >
               <IconTable />
             </button>
           </div>
 
-          <Button
-            variant="secondary"
-            loading={refreshAll.isRunning}
-            disabled={accounts.length === 0}
+          <button
+            type="button"
+            aria-label="刷新全部积分"
+            title="刷新全部积分"
+            disabled={accounts.length === 0 || refreshAll.isRunning}
             onClick={() => refreshAll.start()}
             data-testid="refresh-all"
+            className="grid size-9 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
           >
-            <IconRefresh />
-            刷新全部积分
-          </Button>
+            <IconRefresh className={refreshAll.isRunning ? 'animate-spin' : undefined} />
+          </button>
 
           <Button
             variant="secondary"
@@ -144,7 +161,7 @@ export default function AccountsPage() {
             添加账号
           </Button>
         </div>
-      </div>
+      </header>
 
       {refreshAll.job ? (
         <JobProgressBanner
@@ -209,11 +226,20 @@ export default function AccountsPage() {
 
       {!isPending && accounts.length > 0 ? (
         view === 'cards' ? (
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="accounts-cards">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" data-testid="accounts-cards">
             {accounts.map((account) => (
               <AccountCard
                 key={account.id}
                 account={account}
+                probes={probes}
+                rateLimits={rateLimits.get(account.id)}
+                switchBusy={directSwitch.busy}
+                switchingTarget={
+                  directSwitch.pending?.accountId === account.id
+                    ? directSwitch.pending.target
+                    : null
+                }
+                onDirectSwitch={handleDirectSwitch}
                 onDelete={setAccountToDelete}
                 onSwitch={setAccountToSwitch}
               />

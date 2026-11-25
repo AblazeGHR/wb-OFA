@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SwitchDialog } from './SwitchDialog'
 import { ToastProvider } from '../../app/ui/toast'
 import { ApiError, api } from '../../lib/api'
-import { resetMock } from '../../lib/mock'
+import { mockRequests, resetMock } from '../../lib/mock'
 import type { Job } from '../../lib/types'
 
 /** 账号列表异步到达：等 options 出现再断言/提交。 */
@@ -98,5 +98,27 @@ describe('切号弹窗 · 错误文案', () => {
     expect(await screen.findByTestId('switch-job-error', {}, { timeout: 6_000 })).toHaveTextContent(
       '切号超时',
     )
+  })
+})
+
+describe('切号弹窗 · 选项', () => {
+  it('可勾选同时复制会话并在请求体里透传', async () => {
+    renderDialog()
+    await waitForAccounts()
+
+    fireEvent.click(screen.getByTestId('switch-copy-sessions'))
+    fireEvent.click(screen.getByTestId('switch-submit'))
+
+    await waitFor(() => {
+      const posts = mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/switch',
+      )
+      expect(posts).toHaveLength(1)
+      expect(posts[0].body).toMatchObject({
+        target: 'cli',
+        accountId: 'acc_mock_ai_01',
+        options: { restart: true, copySessions: true },
+      })
+    })
   })
 })

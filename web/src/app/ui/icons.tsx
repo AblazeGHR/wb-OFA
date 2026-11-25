@@ -252,6 +252,78 @@ export function IconCopy(props: IconProps) {
   )
 }
 
+
+export function IconSparkle(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3.5l1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7L12 3.5z" />
+      <path d="M18.5 16.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
+    </Svg>
+  )
+}
+
+export function IconArrowRight(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 12h15M13 5.5l6.5 6.5-6.5 6.5" />
+    </Svg>
+  )
+}
+
+export function IconMore(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M5.5 12h.01M12 12h.01M18.5 12h.01" strokeWidth={2.6} />
+    </Svg>
+  )
+}
+
+export function IconTerminal(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5" />
+    </Svg>
+  )
+}
+
+export function IconCode(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9 7.5 4 12l5 4.5M15 7.5l5 4.5-5 4.5M13 5l-2 14" />
+    </Svg>
+  )
+}
+
+/** VS Code 插件：自绘菱形折线，不使用品牌位图。 */
+export function IconVsCode(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 8.5 12 4l7.5 4.5v7L12 20l-7.5-4.5v-7z" />
+      <path d="M9 9.5 12 12l3-2.5M9 14.5 12 12l3 2.5" />
+    </Svg>
+  )
+}
+
+/** JetBrains 插件：方形 IDE 轮廓 + 折线，不使用品牌位图。 */
+export function IconJetbrains(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+      <path d="M8 8h4v6a2 2 0 0 1-4 0M14.5 8H17v8h-2.5" />
+    </Svg>
+  )
+}
+
+export function IconGauge(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 17a8 8 0 1 1 15 0" />
+      <path d="M12 12l3.5-3.5M12 17h.01" />
+    </Svg>
+  )
+}
+
 export function IconSpinner({ className = 'h-4 w-4', ...rest }: IconProps) {
   return (
     <Svg className={`animate-spin ${className}`} {...rest}>

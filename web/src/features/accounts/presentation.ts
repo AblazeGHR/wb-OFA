@@ -1,4 +1,4 @@
-import type { Account, AccountStatus } from '../../lib/types'
+import type { Account, AccountStatus, CreditPackage, Credits } from '../../lib/types'
 import type { BadgeProps } from '../../app/ui/Badge'
 
 export function statusTone(status: AccountStatus): NonNullable<BadgeProps['tone']> {
@@ -18,4 +18,45 @@ export function statusTone(status: AccountStatus): NonNullable<BadgeProps['tone'
 export function accountInitials(account: Account): string {
   const source = account.nickname.trim() || (account.variant === 'cn' ? 'C' : 'A')
   return source.slice(0, 1).toUpperCase()
+}
+
+export type PackageExpiryState = 'expired' | 'expiring' | 'active'
+
+const EXPIRING_WINDOW_MS = 7 * 86_400_000
+
+function expireAtMs(expireAt: string | null | undefined): number | null {
+  if (!expireAt) return null
+  const value = new Date(expireAt).getTime()
+  return Number.isNaN(value) ? null : value
+}
+
+/** 后端给了 status 就照用；没给时按 7 天窗口从 expireAt 推导。 */
+export function packageExpiryState(pkg: CreditPackage, nowMs: number): PackageExpiryState {
+  const status = pkg.status?.toLowerCase()
+  if (status === 'expired' || status === 'depleted') return 'expired'
+  if (status === 'expiring' || status === 'expiring_soon') return 'expiring'
+  const expireAt = expireAtMs(pkg.expireAt)
+  if (expireAt === null) return 'active'
+  if (expireAt <= nowMs) return 'expired'
+  if (expireAt - nowMs <= EXPIRING_WINDOW_MS) return 'expiring'
+  return 'active'
+}
+
+/** 按到期时间升序（长期有效排最后）；同到期时间保持后端顺序。 */
+export function sortedCreditPackages(credits: Credits | null): CreditPackage[] {
+  return (credits?.packages ?? [])
+    .map((pkg, index) => ({ pkg, index }))
+    .sort((left, right) => {
+      const leftExpire = expireAtMs(left.pkg.expireAt) ?? Number.POSITIVE_INFINITY
+      const rightExpire = expireAtMs(right.pkg.expireAt) ?? Number.POSITIVE_INFINITY
+      return leftExpire === rightExpire ? left.index - right.index : leftExpire - rightExpire
+    })
+    .map(({ pkg }) => pkg)
+}
+
+/** 积分包进度：remaining / capacity，夹在 0..100。 */
+export function packagePercent(pkg: CreditPackage): number {
+  if (!Number.isFinite(pkg.capacity) || pkg.capacity <= 0) return 0
+  const ratio = (pkg.remaining / pkg.capacity) * 100
+  return Math.max(0, Math.min(100, ratio))
 }

@@ -40,6 +40,7 @@ export function SwitchDialog({ open, onClose, accountId, target }: SwitchDialogP
   const [selectedAccount, setSelectedAccount] = useState('')
   const [selectedTarget, setSelectedTarget] = useState<SwitchTarget>('workbuddy')
   const [restart, setRestart] = useState(true)
+  const [copySessions, setCopySessions] = useState(false)
   const controller = useSwitchJob()
 
   useJobToast(controller.job, '切号完成')
@@ -50,6 +51,7 @@ export function SwitchDialog({ open, onClose, accountId, target }: SwitchDialogP
     setSelectedAccount(accountId ?? '')
     setSelectedTarget(target ?? 'workbuddy')
     setRestart(true)
+    setCopySessions(false)
     // 只在打开/预填参数变化时重置
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accountId, target])
@@ -74,7 +76,7 @@ export function SwitchDialog({ open, onClose, accountId, target }: SwitchDialogP
     controller.start({
       target: selectedTarget,
       accountId: selectedAccount,
-      options: { restart, copySessions: false },
+      options: { restart, copySessions },
     })
   }
 
@@ -151,6 +153,21 @@ export function SwitchDialog({ open, onClose, accountId, target }: SwitchDialogP
             </div>
           </div>
           <Switch checked={restart} onChange={setRestart} label="切换后重启客户端" testId="switch-restart" />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
+          <div className="min-w-0">
+            <div className="text-sm text-slate-700 dark:text-slate-200">同时复制会话</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              仅对支持会话的客户端生效；更多选项见「会话」页
+            </div>
+          </div>
+          <Switch
+            checked={copySessions}
+            onChange={setCopySessions}
+            label="同时复制会话"
+            testId="switch-copy-sessions"
+          />
         </div>
 
         {controller.startError ? (

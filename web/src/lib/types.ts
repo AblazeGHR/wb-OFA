@@ -21,6 +21,16 @@ export type LoginFlowStatus =
 
 export type SidecarState = 'down' | 'ready'
 
+/** 单个积分包（后端正在实现；旧快照没有该字段时按空数组处理）。 */
+export interface CreditPackage {
+  remaining: number
+  capacity: number
+  expireAt: string | null
+  label: string
+  /** active / expiring / expired；缺失时前端按 expireAt 自行判断。 */
+  status?: string | null
+}
+
 /** 积分快照；契约允许 `credits` 整体为 null（从未查询）。 */
 export interface Credits {
   /** 剩余积分；后端列可为 NULL。 */
@@ -32,6 +42,8 @@ export interface Credits {
   /** 超过 5 分钟未刷新；UI 显示时间而不是转圈。 */
   stale: boolean
   error: string | null
+  /** 按到期时间拆分后的积分包；缺失时卡片只展示总量。 */
+  packages?: CreditPackage[] | null
 }
 
 /** 账号对象，永不含 token（契约 §1）。 */
@@ -760,4 +772,26 @@ export interface RotateStatus {
   lastRunAt: string | null
   lastResult: Record<string, unknown> | null
   nextRunAt: string | null
+}
+
+/* ── 模型限额（网关台账）────────────────────────────── */
+
+/** 单个受限模型；`resetAt` 为 epoch 毫秒（兼容秒级输入）。 */
+export interface RateLimitEntry {
+  model: string | null
+  resetAt: number
+  firstSeenAt?: number | null
+  hitCount?: number | null
+}
+
+export interface RateLimitAccount {
+  accountId: string
+  limited: RateLimitEntry[]
+}
+
+/** GET /api/rate-limits —— 本机网关日志聚合出的模型限额。 */
+export interface RateLimitsResponse {
+  scannedAt: number
+  source: string
+  accounts: RateLimitAccount[]
 }

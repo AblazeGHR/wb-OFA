@@ -18,6 +18,19 @@ export function formatCredits(credits: Credits | null): string {
   return `${remaining} / ${formatInt(credits.capacity)}`
 }
 
+/** 积分数值：保留最多 2 位小数，带千分位（积分包可能是 661.61）。 */
+export function formatCreditAmount(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return PLACEHOLDER
+  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value)
+}
+
+/** 时刻：`HH:MM`，用于“数据时间”。 */
+export function formatClock(iso: string | null | undefined): string {
+  const date = toDate(iso)
+  if (!date) return PLACEHOLDER
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 /** 积分百分比，用于进度条宽度；数据不全时返回 0。 */
 export function creditsPercent(credits: Credits | null): number {
   if (!credits || credits.remaining === null || !credits.capacity) return 0

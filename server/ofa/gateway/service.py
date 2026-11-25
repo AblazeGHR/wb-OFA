@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -23,6 +25,8 @@ from ..db import Database
 from . import auth as gateway_auth
 from . import logstore as gateway_logstore
 from . import pool as gateway_pool
+from . import retention as gateway_retention
+from . import settings_store as gateway_settings
 from . import upstream as gateway_upstream
 
 log = logging.getLogger(__name__)
@@ -141,8 +145,11 @@ class GatewayService:
     pool: gateway_pool.AccountPool
     upstream: gateway_upstream.UpstreamClient
     logs: gateway_logstore.RequestLogStore
+    prefs: gateway_settings.GatewaySettingsStore
+    retention: gateway_retention.LogRetention
     metrics: GatewayMetrics = field(default_factory=GatewayMetrics)
     models_cache: 'ModelsCache' = field(default_factory=lambda: ModelsCache())
+    _retention_task: asyncio.Task | None = field(default=None, repr=False)
 
     @classmethod
     def create(
@@ -153,6 +160,8 @@ class GatewayService:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> 'GatewayService':
+        logs = gateway_logstore.RequestLogStore(db)
+        prefs = gateway_settings.GatewaySettingsStore(db)
         return cls(
             settings=settings,
             db=db,
@@ -160,11 +169,28 @@ class GatewayService:
             keys=gateway_auth.ApiKeyService(db, settings),
             pool=gateway_pool.AccountPool(store, settings),
             upstream=gateway_upstream.UpstreamClient(settings, transport=transport),
-            logs=gateway_logstore.RequestLogStore(db),
+            logs=logs,
+            prefs=prefs,
+            retention=gateway_retention.LogRetention(logs, prefs),
         )
 
     def now_ms(self, started: float) -> int:
         return int(max(0.0, (time.monotonic() - started) * 1000))
 
+    # ── 生命周期 ─────────────────────────────────────────
+    def start_background(self) -> None:
+        """启动日志保留清理循环（必须在运行中的事件循环里调用）。
+
+        只在真正跑服务时启动（`main` 的 lifespan）；测试注入的 Runtime 直接构造，
+        不会拉起后台任务，避免事件循环关闭后遗留 task。
+        """
+        if self._retention_task is None or self._retention_task.done():
+            self._retention_task = asyncio.create_task(self.retention.run_forever())
+
     async def aclose(self) -> None:
+        task, self._retention_task = self._retention_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
         await self.upstream.aclose()

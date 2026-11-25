@@ -604,16 +604,18 @@ async def create_message(
     key: ApiKeyContext = Depends(require_api_key),
 ) -> Any:
     payload = await read_json_body(request)
-    model, stream_requested = validate_payload(payload)
-    runtime.gateway.keys.check_model(key, model)
+    requested, stream_requested = validate_payload(payload)
+    model, model_alias = runtime.gateway.prefs.resolve(requested)
+    runtime.gateway.keys.check_model_names(key, requested, model)
     variant = runtime.gateway.keys.check_variant(key)
 
-    chat_body = to_chat_request(payload)
+    chat_body = to_chat_request({**payload, 'model': model})
     relay = ChatRelay(
         runtime,
         key,
         protocol=PROTOCOL_MESSAGES,
         model=model,
+        model_alias=model_alias,
         client_ip=client_ip(request),
         stream_requested=stream_requested,
     )
@@ -627,7 +629,10 @@ async def create_message(
 
     if stream_requested:
         return StreamingResponse(
-            _translate_stream(relay), status_code=200, media_type=STREAM_MEDIA_TYPE, headers=sse_headers()
+            _translate_stream(relay),
+            status_code=200,
+            media_type=STREAM_MEDIA_TYPE,
+            headers=relay.stream_headers(),
         )
 
     try:
@@ -637,7 +642,7 @@ async def create_message(
         raise
     body = to_message_object(accumulator, model)
     await relay.finish(ok=True, status_code=200)
-    return JSONResponse(body, headers={'Cache-Control': 'no-store'})
+    return JSONResponse(body, headers=relay.response_headers())
 
 
 async def _translate_stream(relay: ChatRelay) -> AsyncIterator[bytes]:
@@ -717,7 +722,10 @@ async def count_tokens(
     if not isinstance(model, str) or not model.strip():
         raise errors.invalid_request("Missing required parameter: 'model'.", param='model')
     model = model.strip()
-    runtime.gateway.keys.check_model(key, model)
+    # count_tokens 也要接受别名（客户端计数时用的就是别名），但只做白名单校验，
+    # 不发上游、不改写实际模型。
+    real_model, _alias = runtime.gateway.prefs.resolve(model)
+    runtime.gateway.keys.check_model_names(key, model, real_model)
 
     total = 0
     blocks = 0

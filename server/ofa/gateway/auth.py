@@ -159,6 +159,19 @@ class ApiKeyService:
         if ctx.model_allowlist is not None and model not in ctx.model_allowlist:
             raise errors.model_not_allowed(model)
 
+    def check_model_names(self, ctx: ApiKeyContext, *names: str) -> None:
+        """请求名与其别名目标**任一**在白名单内即放行。
+
+        允许密钥只登记真实模型、客户端用别名调用；错误体里报**请求名**
+        （客户端看到的那个），不暴露别名映射。
+        """
+        if ctx.is_admin or ctx.model_allowlist is None:
+            return
+        candidates = [name for name in names if name]
+        if any(name in ctx.model_allowlist for name in candidates):
+            return
+        raise errors.model_not_allowed(candidates[0] if candidates else '')
+
     def check_variant(self, ctx: ApiKeyContext) -> str | None:
         """返回该密钥允许的 variant（None = 不限）。"""
         if ctx.is_admin:

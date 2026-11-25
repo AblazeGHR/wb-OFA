@@ -41,6 +41,48 @@ PROTOCOL_CHAT = 'chat'
 PROTOCOL_RESPONSES = 'responses'
 PROTOCOL_MESSAGES = 'messages'
 
+#: 上游给「本次真实扣费」的字段名。2026-09 起腾讯在 SSE 末帧 `usage.credit` 里给；
+#: 部分渠道回的是顶层 `credit` / `credits`，三种都认（缺失 ≠ 0，见 `credit_source`）。
+CREDIT_KEYS = ('credit', 'credits')
+
+
+def credit_number(raw: object) -> float | None:
+    """把上游 credit 字段转成非负浮点；无法识别返回 None（不猜、不按 0 记）。"""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    value: float
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if value != value or value in (float('inf'), float('-inf')):
+        return None
+    return value if value >= 0 else None
+
+
+def extract_credit(payload: Mapping[str, Any]) -> float | None:
+    """从一帧里取真实扣费：`usage.credit` > `usage.credits` > 顶层 `credit/credits`。"""
+    usage = payload.get('usage')
+    containers: list[Mapping[str, Any]] = []
+    if isinstance(usage, Mapping):
+        containers.append(usage)
+    containers.append(payload)
+    for container in containers:
+        for key in CREDIT_KEYS:
+            if key in container:
+                value = credit_number(container[key])
+                if value is not None:
+                    return value
+    return None
+
 
 # ── 请求解析 ─────────────────────────────────────────────
 async def read_json_body(request: Request) -> dict[str, Any]:
@@ -191,6 +233,7 @@ class ChatRelay:
         model: str,
         client_ip: str = '',
         stream_requested: bool = False,
+        model_alias: str | None = None,
     ) -> None:
         self.runtime = runtime
         self.key = key
@@ -204,6 +247,11 @@ class ChatRelay:
         self.upstream: gateway_upstream.UpstreamStream | None = None
         self.first_token_ms: int | None = None
         self.usage: dict[str, int] = {'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0}
+        #: 上游明示的单请求扣费（None = 没给；与「扣了 0」是两回事）。
+        self.credit: float | None = None
+        self.credit_source = 'unknown'
+        #: 请求里命中的别名（None = 没走别名）。日志只记真实模型，别名走响应头。
+        self.model_alias = model_alias
         self.status_code = 200
         self.error_code = ''
         self.finished = False
@@ -397,6 +445,25 @@ class ChatRelay:
         normalized = usage_from_upstream(usage)
         if any(normalized.values()):
             self.usage = normalized
+        if isinstance(usage, Mapping):
+            credit = extract_credit({'usage': usage})
+            if credit is not None:
+                self._set_credit(credit)
+
+    def capture_frame(self, frame: Mapping[str, Any]) -> None:
+        """从任意一帧里采集 usage 与真实扣费（末帧覆盖前帧）。"""
+        if not isinstance(frame, Mapping):
+            return
+        usage = frame.get('usage')
+        if isinstance(usage, Mapping) and usage:
+            self.set_usage(usage)
+        credit = extract_credit(frame)
+        if credit is not None:
+            self._set_credit(credit)
+
+    def _set_credit(self, value: float) -> None:
+        self.credit = value
+        self.credit_source = 'usage'
 
     async def iter_bytes(self) -> AsyncIterator[bytes]:
         """逐块透传上游字节（chat 协议用；不做解析）。"""
@@ -423,6 +490,7 @@ class ChatRelay:
                 except ValueError:
                     continue
                 if isinstance(frame, dict):
+                    self.capture_frame(frame)
                     yield frame
 
     # ── 收尾 ─────────────────────────────────────────────
@@ -484,22 +552,41 @@ class ChatRelay:
                 prompt_tokens=int(self.usage.get('prompt_tokens', 0)),
                 completion_tokens=int(self.usage.get('completion_tokens', 0)),
                 cache_hit=1 if int(self.usage.get('cached_tokens', 0)) > 0 else 0,
+                credit=float(self.credit or 0.0),
+                credit_source=self.credit_source,
                 client_ip=self.client_ip,
                 error_code=self.error_code if not ok else '',
             )
         )
         log.info(
-            '%s done key=%s account=%s model=%s status=%s first_token_ms=%s total_ms=%s in=%s out=%s',
+            '%s done key=%s account=%s model=%s alias=%s status=%s first_token_ms=%s total_ms=%s'
+            ' in=%s out=%s credit=%s creditSource=%s',
             self.protocol,
             self.key.label,
             self.selection.account_id if self.selection else '-',
             self.model,
+            self.model_alias or '-',
             self.status_code,
             self.first_token_ms,
             total_ms,
             int(self.usage.get('prompt_tokens', 0)),
             int(self.usage.get('completion_tokens', 0)),
+            self.credit if self.credit is not None else 0,
+            self.credit_source,
         )
+
+    def response_headers(self, *, cache: str = 'no-store') -> dict[str, str]:
+        """非流式响应的公共响应头：别名命中时告知客户端（日志只记真实模型）。"""
+        headers = {'Cache-Control': cache}
+        if self.model_alias:
+            headers['X-OFA-Model-Alias'] = self.model_alias
+        return headers
+
+    def stream_headers(self) -> dict[str, str]:
+        headers = sse_headers()
+        if self.model_alias:
+            headers['X-OFA-Model-Alias'] = self.model_alias
+        return headers
 
 
 def explicit_session_hint(request: Request, payload: Mapping[str, Any]) -> str:

@@ -12,9 +12,7 @@
 """
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -30,6 +28,12 @@ from ..models import (
 from ..runtime import Runtime
 from ..security import dpapi
 from ..sidecar.client import SidecarError
+from ..sidecar.payload import account_uid, build_switch_payload
+from ..sidecar.poll import (
+    SidecarJobError as SidecarPollError,
+    SidecarJobTimeout,
+    poll_job,
+)
 from .deps import get_runtime
 from .errors import ApiError
 
@@ -73,63 +77,21 @@ def _account_secrets(runtime: Runtime, account_id: str) -> tuple[Any, dict[str, 
     return row, secrets
 
 
-def _profile(secrets: dict[str, Any]) -> dict[str, Any]:
-    raw = secrets.get('raw') if isinstance(secrets.get('raw'), dict) else {}
-    profile = raw.get('profile') if isinstance(raw.get('profile'), dict) else {}
-    return profile
-
-
-def _account_uid(secrets: dict[str, Any]) -> str:
-    """客户端侧 uid：只从解密凭据取（DTO 里没有完整 uid）。"""
-    return str(secrets.get('uid') or _profile(secrets).get('uid') or '')
-
-
 def switch_payload(row: Any, secrets: dict[str, Any], request: SwitchRequest) -> dict[str, Any]:
     """构造 sidecar `POST /switch` 请求体（token 只在这里短暂出现）。"""
-    token = str(secrets.get('access_token') or '')
-    if not token:
-        raise ApiError(422, 'invalid_request', '账号缺少 accessToken，请重新登录后再切号')
-
-    profile = _profile(secrets)
-    uid = _account_uid(secrets)
-    domain = str(secrets.get('domain') or profile.get('domain') or '')
-
-    account_obj: dict[str, Any] = {}
-    for key in ('uid', 'nickname', 'email', 'enterpriseId', 'enterpriseName'):
-        value = profile.get(key)
-        if isinstance(value, str) and value and key not in account_obj:
-            account_obj[key] = value
-    if uid:
-        account_obj['uid'] = uid
-    if not account_obj.get('nickname'):
-        account_obj['nickname'] = row['nickname'] or ''
-    if row['enterprise_id'] and 'enterpriseId' not in account_obj:
-        account_obj['enterpriseId'] = row['enterprise_id']
-
-    auth_obj: dict[str, Any] = {'tokenType': 'Bearer'}
-    if domain:
-        auth_obj['domain'] = domain
-
-    return {
-        'target': request.target,
-        'account': {
-            'id': row['id'],
-            'variant': row['variant'],
-            'nickname': row['nickname'] or '',
-            'accessToken': token,
-            'refreshToken': str(secrets.get('refresh_token') or ''),
-            'expiresAt': secrets.get('expires_at') or row['token_expires_at'],
-            'raw': {'account': account_obj, 'auth': auth_obj},
-        },
-        'options': {
-            'restart': bool(request.options.restart),
-            # 当前 sidecar 忽略该字段（会话复制是独立接口）；透传但不声称完成
-            'copySessions': bool(request.options.copySessions),
-        },
-    }
+    try:
+        return build_switch_payload(
+            row,
+            secrets,
+            target=request.target,
+            restart=request.options.restart,
+            copy_sessions=request.options.copySessions,
+        )
+    except ValueError as exc:
+        raise ApiError(422, 'invalid_request', str(exc)) from None
 
 
-def _session_params(
+def session_params(
     runtime: Runtime,
     client: SessionsClient,
     account_id: str,
@@ -142,7 +104,7 @@ def _session_params(
     详情接口的 client 在路径里，查询串不再重复带（sidecar 会忽略，但日志里很吵）。
     """
     row, secrets = _account_secrets(runtime, account_id)
-    uid = _account_uid(secrets)
+    uid = account_uid(secrets)
     if client == 'ide' and not uid:
         raise ApiError(422, 'invalid_request', 'IDE 会话需要 uid：账号凭据里没有 uid，请重新登录')
     params: dict[str, Any] = {'accountId': row['id'], 'variant': row['variant']}
@@ -165,16 +127,10 @@ def _sidecar_job_runner(
 ):
     """轮询 sidecar 任务，把进度/结果/错误写回本地 job。"""
 
-    async def runner(handle) -> dict[str, Any]:  # noqa: ANN001 - JobHandle
-        deadline = time.monotonic() + float(runtime.settings.switch_timeout_sec)
-        interval = max(0.05, float(runtime.settings.switch_poll_sec))
-        while True:
-            try:
-                job = await runtime.sidecar.job(sidecar_job_id)
-            except SidecarError as exc:
-                code = 'sidecar_job_lost' if exc.code in ('job_not_found', 'not_found') else exc.code
-                raise SidecarJobError(code, exc.message, exc.details) from None
+    timeout_sec = float(runtime.settings.switch_timeout_sec)
 
+    async def runner(handle) -> dict[str, Any]:  # noqa: ANN001 - JobHandle
+        def on_progress(job: dict[str, Any]) -> None:
             total = job.get('total')
             progress = job.get('progress')
             handle.set_total(int(total) if isinstance(total, (int, float)) else 100)
@@ -182,29 +138,27 @@ def _sidecar_job_runner(
                 int(progress) if isinstance(progress, (int, float)) else 0,
                 str(job.get('message') or ''),
             )
-            status = str(job.get('status') or '')
-            if status == 'done':
-                result = dict(result_base)
-                result.update({'sidecarJobId': sidecar_job_id, 'sidecar': job})
-                inner = job.get('result') if isinstance(job.get('result'), dict) else {}
-                if 'linkSuggestion' in inner:
-                    # 暂存返回给前端；关联关系落库在下一片（session-links）
-                    result['linkSuggestion'] = inner['linkSuggestion']
-                return result
-            if status == 'error':
-                error = job.get('error') if isinstance(job.get('error'), dict) else {}
-                details = error.get('details') if isinstance(error.get('details'), dict) else {}
-                raise SidecarJobError(
-                    str(error.get('code') or 'sidecar_job_failed'),
-                    str(error.get('message') or f'{timeout_label}失败'),
-                    details,
-                )
-            if time.monotonic() >= deadline:
-                raise SidecarJobError(
-                    timeout_code,
-                    f'{timeout_label}超过 {int(float(runtime.settings.switch_timeout_sec))}s 未完成',
-                )
-            await asyncio.sleep(interval)
+
+        try:
+            job = await poll_job(
+                runtime.sidecar,
+                sidecar_job_id,
+                timeout=timeout_sec,
+                interval=float(runtime.settings.switch_poll_sec),
+                on_progress=on_progress,
+            )
+        except SidecarJobTimeout as exc:
+            raise SidecarJobError(timeout_code, f'{timeout_label}{exc.message}') from None
+        except SidecarPollError as exc:
+            raise SidecarJobError(exc.code, exc.message, exc.details) from None
+
+        result = dict(result_base)
+        result.update({'sidecarJobId': sidecar_job_id, 'sidecar': job})
+        inner = job.get('result') if isinstance(job.get('result'), dict) else {}
+        if 'linkSuggestion' in inner:
+            # 暂存返回给前端；关联关系落库在下一片（session-links）
+            result['linkSuggestion'] = inner['linkSuggestion']
+        return result
 
     return runner
 
@@ -267,7 +221,7 @@ async def list_sessions(
     roots: str | None = Query(default=None, description='数据根覆盖，分号或逗号分隔（沙箱/非标准安装）'),
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    params, _row = _session_params(runtime, client, accountId, roots)
+    params, _row = session_params(runtime, client, accountId, roots)
     await runtime.sidecar_supervisor.ensure_ready()
     try:
         return await runtime.sidecar.sessions(params)
@@ -285,7 +239,7 @@ async def session_detail(
 ) -> dict[str, Any]:
     if not session_id.strip():
         raise ApiError(422, 'invalid_request', 'sessionId 不能为空')
-    params, _row = _session_params(runtime, client, accountId, roots, include_client=False)
+    params, _row = session_params(runtime, client, accountId, roots, include_client=False)
     await runtime.sidecar_supervisor.ensure_ready()
     try:
         return await runtime.sidecar.session_detail(client, session_id, params)
@@ -302,8 +256,8 @@ async def copy_sessions(
         raise ApiError(422, 'invalid_request', 'sessionIds 不能为空')
     from_row, from_secrets = _account_secrets(runtime, payload.fromAccountId)
     to_row, to_secrets = _account_secrets(runtime, payload.toAccountId)
-    from_uid = _account_uid(from_secrets)
-    to_uid = _account_uid(to_secrets)
+    from_uid = account_uid(from_secrets)
+    to_uid = account_uid(to_secrets)
     if not from_uid or not to_uid:
         raise ApiError(422, 'invalid_request', '账号凭据缺少 uid，无法定位客户端会话（请重新登录）')
     if from_row['id'] == to_row['id'] or from_uid == to_uid:

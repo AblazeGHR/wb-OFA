@@ -1,4 +1,4 @@
-"""进程内定时器（asyncio）：签到 / 保活 / 活跃上报按设置里的本地时刻执行。
+"""进程内定时器（asyncio）：签到 / 保活 / 活跃上报按本地时刻、自动轮换按间隔执行。
 
 设计取舍：
 - **不引入 apscheduler 之类的依赖**：三类任务、每日固定时刻，一个 `asyncio` 循环足够；
@@ -7,7 +7,9 @@
 - **不阻塞 HTTP**：全部在独立 task 里 await，上游调用本身就是异步的；
 - **热生效**：`settings_store` 变更时只唤醒循环重算下一次时刻，不重启服务；
 - **不补历史槽**：启动时把「今天已经过去的时刻」标记为已完成，避免一开机就
-  对全部账号补跑一遍签到（用户没有预期、也可能撞上风控）。
+  对全部账号补跑一遍签到（用户没有预期、也可能撞上风控）；
+- **轮换按间隔**：`autoRotate.intervalMinutes`（5..1440），启动/热更新后**等一个
+  完整间隔**才首跑，不在启动瞬间就切一次 CLI。
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from typing import Any
 
 from .ids import now_iso
 from .jobs import JobService
-from .settings_store import SchedulerConfig, SettingsStore, TASK_NAMES
+from .settings_store import AutoRotateConfig, SchedulerConfig, SettingsStore, TASK_NAMES
 from .tasks import TaskService
 
 log = logging.getLogger(__name__)
@@ -68,6 +70,16 @@ class TaskRuntime:
     last_skipped: str | None = None
 
 
+@dataclass
+class RotateRuntime:
+    config: AutoRotateConfig | None = None
+    next_at: datetime | None = None
+    last_run_at: str | None = None
+    last_job_id: str | None = None
+    last_result: dict[str, Any] | None = None
+    last_skipped: str | None = None
+
+
 class Scheduler:
     def __init__(
         self,
@@ -87,6 +99,7 @@ class Scheduler:
         self._wake = asyncio.Event()
         self._stopping = False
         self._runtime: dict[str, TaskRuntime] = {name: TaskRuntime() for name in TASK_NAMES}
+        self._rotate = RotateRuntime()
         self._unsubscribe = settings_store.subscribe(self._on_settings_changed)
 
     # ── 生命周期 ─────────────────────────────────────────
@@ -98,7 +111,9 @@ class Scheduler:
         if self.running:
             return
         self._stopping = False
-        self._prime_slots(self._now())
+        now = self._now()
+        self._prime_slots(now)
+        self._schedule_rotate(now)
         self._loop_task = asyncio.create_task(self._loop(), name='ofa-scheduler')
         log.info('调度器已启动：%s', self._describe_plan())
 
@@ -135,6 +150,28 @@ class Scheduler:
         moment = next_slot(schedule.times, now or self._now())
         return None if moment is None else moment.isoformat(timespec='seconds')
 
+    def next_rotate_at(self) -> str | None:
+        if not self.settings_store.auto_rotate().enabled or self._rotate.next_at is None:
+            return None
+        # 调度内部用 naive 本地时间；对外统一成带时区偏移的 ISO 8601（契约要求）
+        moment = self._rotate.next_at
+        aware = moment if moment.tzinfo is not None else moment.astimezone()
+        return aware.isoformat(timespec='seconds')
+
+    def rotate_state(self) -> dict[str, Any]:
+        cfg = self.settings_store.auto_rotate()
+        return {
+            'enabled': cfg.enabled,
+            'strategy': cfg.strategy,
+            'intervalMinutes': cfg.interval_minutes,
+            'target': cfg.target,
+            'nextRunAt': self.next_rotate_at(),
+            'lastRunAt': self._rotate.last_run_at,
+            'lastJobId': self._rotate.last_job_id,
+            'lastResult': self._rotate.last_result,
+            'lastSkipped': self._rotate.last_skipped,
+        }
+
     def state(self) -> dict[str, Any]:
         plan = self.plan()
         tasks: dict[str, Any] = {}
@@ -149,7 +186,7 @@ class Scheduler:
                 'lastJobId': runtime.last_job_id,
                 'lastSkipped': runtime.last_skipped,
             }
-        return {'running': self.running, 'tasks': tasks}
+        return {'running': self.running, 'tasks': tasks, 'rotate': self.rotate_state()}
 
     # ── 循环 ─────────────────────────────────────────────
     async def _loop(self) -> None:
@@ -164,6 +201,9 @@ class Scheduler:
 
     async def _tick(self) -> None:
         now = self._now()
+        if self._rotate_due(now):
+            await self._run_rotate(now)
+
         due = self._due(now)
         if due:
             for name, key in due:
@@ -178,6 +218,8 @@ class Scheduler:
             for moment in (next_slot(plan.task(name).times, now) for name in plan.enabled_tasks())
             if moment is not None
         ]
+        if self._rotate.next_at is not None:
+            upcoming.append(self._rotate.next_at)
         if upcoming:
             timeout = min(MAX_SLEEP_SEC, max(1.0, (min(upcoming) - now).total_seconds()))
         else:
@@ -247,9 +289,65 @@ class Scheduler:
         else:
             log.info('调度任务 %s 结束（job=%s）', name, job_id)
 
+    # ── 自动轮换 ─────────────────────────────────────────
+    def _schedule_rotate(self, now: datetime) -> None:
+        """按当前配置排下一轮（启动/热更新都从 now 起等一个完整间隔）。"""
+        cfg = self.settings_store.auto_rotate()
+        self._rotate.config = cfg
+        if not cfg.enabled:
+            self._rotate.next_at = None
+            return
+        self._rotate.next_at = now + timedelta(minutes=cfg.interval_minutes)
+
+    def _rotate_due(self, now: datetime) -> bool:
+        cfg = self.settings_store.auto_rotate()
+        if not cfg.enabled or self._rotate.next_at is None:
+            return False
+        return now >= self._rotate.next_at
+
+    async def _run_rotate(self, now: datetime) -> None:
+        runtime = self._rotate
+        cfg = self.settings_store.auto_rotate()
+        # 先排下一轮：任务再久也不会在同一刻重入
+        runtime.next_at = now + timedelta(minutes=cfg.interval_minutes)
+        runtime.last_run_at = now_iso()
+        runtime.last_result = None
+        try:
+            job_id, created = self.tasks.submit_rotate('scheduler')
+        except Exception as exc:  # noqa: BLE001 - 提交失败只影响本轮
+            runtime.last_skipped = f'submit_error:{type(exc).__name__}'
+            log.warning('轮换任务提交失败：%s', type(exc).__name__)
+            return
+        if job_id is None:
+            runtime.last_skipped = 'not_available'
+            return
+        runtime.last_job_id = job_id
+        if not created:
+            runtime.last_skipped = 'already_running'
+            log.info('轮换任务已在执行（%s），本轮跳过', job_id)
+            return
+        runtime.last_skipped = None
+        finished = await self.jobs.wait(job_id, timeout=self.job_timeout)
+        job = self.jobs.get(job_id) if finished else None
+        if job is not None:
+            runtime.last_result = (
+                job.get('result') if job.get('status') == 'done'
+                else {'status': job.get('status'), 'error': job.get('error')}
+            )
+            log.info('轮换任务结束（job=%s status=%s）', job_id, job.get('status'))
+        else:
+            log.warning('轮换任务超过 %ss 未结束（job=%s）', int(self.job_timeout), job_id)
+
     # ── 设置热更新 ───────────────────────────────────────
     def _on_settings_changed(self, _snapshot: dict[str, Any]) -> None:
-        self._prime_slots(self._now())
+        now = self._now()
+        previous = self._rotate.config
+        cfg = self.settings_store.auto_rotate()
+        self._prime_slots(now)
+        if cfg != previous:
+            self._schedule_rotate(now)
+            log.info('轮换配置已热更新：%s（间隔 %s 分钟）',
+                     '开启' if cfg.enabled else '关闭', cfg.interval_minutes)
         self._wake.set()
         log.info('调度配置已热更新：%s', self._describe_plan())
 
@@ -260,4 +358,7 @@ class Scheduler:
             schedule = plan.task(name)
             if schedule.enabled:
                 parts.append(f'{name}@{",".join(schedule.times)}')
+        cfg = self.settings_store.auto_rotate()
+        if cfg.enabled:
+            parts.append(f'rotate@{cfg.interval_minutes}min({cfg.strategy})')
         return '、'.join(parts) or '全部关闭'

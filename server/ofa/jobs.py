@@ -171,6 +171,14 @@ class JobService:
         row = self.db.query_one('SELECT * FROM jobs WHERE id = ?', (job_id,))
         return None if row is None else self._payload(row)
 
+    def latest_by_type(self, job_type: str) -> dict[str, Any] | None:
+        """某类型最近一次任务（轮换状态展示用；重启后仍能读到）。"""
+        row = self.db.query_one(
+            'SELECT * FROM jobs WHERE type = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+            (job_type,),
+        )
+        return None if row is None else self._payload(row)
+
     def list(self, status: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 200))
         if status:

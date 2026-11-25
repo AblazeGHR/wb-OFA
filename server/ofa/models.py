@@ -139,11 +139,29 @@ class CreditsSettings(BaseModel):
     staleSec: int
 
 
+class AutoRotateSettings(BaseModel):
+    enabled: bool
+    strategy: Literal['soonest', 'richest']
+    intervalMinutes: int
+    target: Literal['cli']
+
+
 class AppSettings(BaseModel):
-    """GET/PUT /api/settings：只暴露调度与积分两组键。"""
+    """GET/PUT /api/settings：调度 / 积分 / 自动轮换三组键。"""
 
     scheduler: SchedulerSettings
     credits: CreditsSettings
+    autoRotate: AutoRotateSettings
+
+
+class RotateStatus(BaseModel):
+    """GET /api/rotate/status。"""
+
+    enabled: bool
+    strategy: str
+    lastRunAt: str | None = None
+    lastResult: dict[str, Any] | None = None
+    nextRunAt: str | None = None
 
 
 class SwitchOptions(BaseModel):

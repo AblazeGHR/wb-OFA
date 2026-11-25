@@ -227,6 +227,20 @@ OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放
 
 `multiplier` 无真源时恒为 `null`，只提供实测 `observedCreditsPerRequest`，不编造。
 
+口径：`overview.requests` 来自 `usage_daily`，包含被拒请求（401/403/429 前置拒绝现在也会入账）；成功率请用 `logRequests` 与 `errors` 计算，不要用 `requests`。前置拒绝的 `keyId` 为 `null`，落在“未归属”桶。
+
+## 4.5 本机 Token 统计（P1）
+
+只读扫描本机会话，不写客户端；缓存不含 prompt、正文、完整路径。
+
+- `GET /api/token-stats/overview?days=30` → 总量、构成（input/output/cacheRead/cacheWrite）、按来源/模型/项目 Top
+- `GET /api/token-stats/daily?days=30` → 日序列（补零）
+- `GET /api/token-stats/sessions?limit=50` / `projects?limit=20`
+- `GET /api/token-stats/status` → `{ready,scanning,files,cache,lastScan,sources[]}`
+- `POST /api/token-stats/refresh` → `202 {jobId}`
+
+数据源：CodeBuddy CLI（`~/.codebuddy/projects`）、WorkBuddy 国内/国际（`~/.workbuddy*`）、CodeBuddy IDE / VS Code 插件 history。`subagents/` 与整文件重复副本跳过；增量按 mtime+size+offset。
+
 ## 5. CLI（与 REST 同能力）
 
 ```

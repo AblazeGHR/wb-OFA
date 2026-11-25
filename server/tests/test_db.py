@@ -30,7 +30,7 @@ EXPECTED_TABLES = {
     'schema_version',
 }
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def make_db(tmp_path) -> Database:
@@ -57,6 +57,15 @@ def test_migration_is_idempotent(tmp_path) -> None:
         before = db.scalar('SELECT COUNT(*) FROM schema_version')
         assert db.migrate() == SCHEMA_VERSION
         assert db.scalar('SELECT COUNT(*) FROM schema_version') == before
+    finally:
+        db.close()
+
+
+def test_accounts_have_credits_packages_column(tmp_path) -> None:
+    db = make_db(tmp_path)
+    try:
+        columns = {row['name'] for row in db.query('PRAGMA table_info(accounts)')}
+        assert 'credits_packages_json' in columns
     finally:
         db.close()
 

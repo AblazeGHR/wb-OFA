@@ -11,10 +11,24 @@ FlowStatus = Literal['pending', 'scanned', 'confirmed', 'expired', 'error', 'can
 JobStatus = Literal['queued', 'running', 'done', 'error', 'cancelled']
 
 
+class CreditPackage(BaseModel):
+    """单个积分包（只含 remaining>0 的包，供账号卡复刻）。"""
+
+    remaining: int | float
+    capacity: int | float
+    expireAt: str | None = None
+    label: str = '积分包'
+    status: int | float | str = 'unknown'
+    used: int | float = 0
+    expiringSoon: bool = False
+    expired: bool = False
+
+
 class Credits(BaseModel):
     remaining: int | float | None = None
     capacity: int | float | None = None
     soonestExpireAt: str | None = None
+    packages: list[CreditPackage] = Field(default_factory=list)
     updatedAt: str | None = None
     stale: bool = False
     error: str | None = None

@@ -87,10 +87,15 @@ Python 包名 `ofa`，CLI 命令 `ofa`。前端构建产物 `web/dist`，由主�
 
 ## 6. 安全边界
 
-- 默认只绑 `127.0.0.1`。设置 `OFA_ADMIN_TOKEN` 后，`/api/*` 与 `/v1/*` 要求 Bearer；未设置时仅本机可用。
+- 默认只绑 `127.0.0.1`。设置 `OFA_ADMIN_TOKEN` 后，`/api/*` 与 `/v1/*` 要求 Bearer；未设置时仅接受本机直接访问。
+- **反代防线**：未设 `OFA_ADMIN_TOKEN` 时，请求若带 `X-Forwarded-For` / `X-Real-IP` / `Forwarded` 一律 401（`proxy_requires_admin_token`），防止 nginx/端口转发把远程请求伪装成本机。
+- **sidecar 鉴权**：主服务自动拉起 sidecar 时生成一次性 `OFA_SIDECAR_TOKEN` 写入子进程 env，所有内部请求带 `X-OFA-Sidecar-Token`；外部 sidecar 需共享同一 token。`/health` 不校验。
+- **请求体上限**：`/api/*` 1MB、`/v1/*` 32MB（环境变量可调）；超限 413，chunked 同样生效。
+- **响应头**：HTML 加 CSP（`default-src 'self'`，允许同源内联样式/脚本）、`nosniff`、`Referrer-Policy: no-referrer`。
 - 管理端与网关密钥分离：网关 key 只能调 `/v1/*`，不能调 `/api/*`。
 - 密钥只存 SHA-256 哈希；明文只在创建时返回一次。
 - 审计：登录、切号、删除账号、密钥变更写 `audit_logs`。
+- 数据保留：`jobs` 保留 30 天且最多 5000 条；`api_key_ips` 每 key 最多 5000 行；启动与每日 03:00 清理。
 
 ## 7. 技术选型
 

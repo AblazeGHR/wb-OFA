@@ -31,6 +31,21 @@ P2 明确不做：自动更新/签名发布、PostgreSQL 异地备份、红包/�
 - 请求体上限 `/api` 1MB、`/v1` 32MB；HTML 带 CSP/nosniff/no-referrer。
 - 管理 token 在浏览器只存 `sessionStorage`；网关密钥只存 SHA-256，明文仅创建/轮换时展示一次。
 
+## 从旧应用导入账号（一次性）
+
+新服务运行时**不读**旧账号库；需要迁移时用显式脚本：
+
+```powershell
+cd D:\project\wb-OFA
+.\server\.venv\Scripts\python.exe scripts\import_legacy_accounts.py          # dry-run
+.\server\.venv\Scripts\python.exe scripts\import_legacy_accounts.py --apply  # 写入
+```
+
+- 只读 `~/.wb-switch/accounts.json` 与 `workbuddy-manager/upstream/auths/*.json`。
+- 按 `(variant, uid)` 去重，保留 access token 过期更晚的一条；可用 `--source wb-switch|manager` 限定来源。
+- 凭据用 OFA 自己的 DPAPI 密钥重新加密落库，旧库不改。
+- 数据目录：`ofa serve` 默认 `D:\project\wb-OFA\data`；`start.ps1` 默认 `%USERPROFILE%\.ofa`。两者不要混用，用 `-DataDir` 指定成同一个。
+
 ## 首次人工验收（无法自动化的部分）
 
 1. `start.ps1 -Open` 后扫码登录 1 个账号（真实二维码）。

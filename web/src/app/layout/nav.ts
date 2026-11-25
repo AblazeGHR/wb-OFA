@@ -2,8 +2,10 @@ import type { ComponentType, SVGProps } from 'react'
 import {
   IconAccounts,
   IconChat,
+  IconCpu,
   IconKey,
   IconLogs,
+  IconPlay,
   IconMonitor,
   IconSettings,
   IconStats,
@@ -44,6 +46,18 @@ export const NAV_ITEMS: NavItem[] = [
     label: '会话',
     icon: IconChat,
     summary: '会话浏览与跨账号复制',
+  },
+  {
+    to: '/models',
+    label: '模型',
+    icon: IconCpu,
+    summary: '模型目录、能力与实测积分',
+  },
+  {
+    to: '/playground',
+    label: '测试台',
+    icon: IconPlay,
+    summary: '管理员本地调试，流式透传',
   },
   {
     to: '/gateway',

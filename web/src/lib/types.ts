@@ -506,3 +506,51 @@ export type GatewaySettingsPatch = {
   modelAliases?: Record<string, string>
   logRetentionDays?: number
 }
+
+/* ── 模型中心与测试台（契约 §4）────────────────────────── */
+
+/** 模型目录条目；`multiplier` 上游不给时恒为 null，不编造。 */
+export interface ModelItem {
+  id: string
+  displayName: string
+  contextWindow: number | null
+  maxOutput: number | null
+  multiplier: number | null
+  capabilities: string[]
+  /** upstream | cache | static | alias（alias 仅 mock 用来说明别名条目）。 */
+  source: string
+  observedCreditsPerRequest?: number | null
+}
+
+export interface ModelsResponse {
+  models: ModelItem[]
+  fetchedAt: string
+  source: string
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+/** POST /api/playground/chat：与 /v1/chat/completions 同 body。 */
+export interface PlaygroundChatRequest {
+  model: string
+  messages: ChatMessage[]
+  stream: boolean
+  temperature?: number
+  max_tokens?: number
+}
+
+/** SSE 帧里可能出现的 usage（OpenAI 命名 + 腾讯的 credit）。 */
+export interface ChatUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  credit?: number | null
+}
+
+/** 协议原生错误体（/v1 与 playground 共用）。 */
+export interface NativeErrorBody {
+  error: { message: string; type?: string | null; code?: string | null; param?: unknown }
+}

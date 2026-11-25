@@ -15,6 +15,8 @@ pub mod code {
     pub const NOT_SUPPORTED: &str = "not_supported";
     pub const SWITCH_IN_PROGRESS: &str = "switch_in_progress";
     pub const JOB_NOT_FOUND: &str = "job_not_found";
+    pub const SESSION_NOT_FOUND: &str = "session_not_found";
+    pub const COPY_IN_PROGRESS: &str = "session_copy_in_progress";
     pub const CLIENT_NOT_INSTALLED: &str = "client_not_installed";
     pub const CLIENT_STATE_ERROR: &str = "client_state_error";
     pub const CLIENT_RUNNING: &str = "client_running";
@@ -61,6 +63,15 @@ impl ApiError {
             StatusCode::CONFLICT,
             code::SWITCH_IN_PROGRESS,
             "已有切换任务在执行，请等待其结束后重试",
+        )
+        .with_details(json!({ "jobId": current_job }))
+    }
+
+    pub fn copy_in_progress(current_job: Option<String>) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            code::COPY_IN_PROGRESS,
+            "已有客户端变更任务（切号或会话复制）在执行，请等待其结束后重试",
         )
         .with_details(json!({ "jobId": current_job }))
     }

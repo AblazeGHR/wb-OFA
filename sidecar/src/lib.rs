@@ -8,6 +8,7 @@
 //! - [`api`]：axum 路由与请求校验（契约见 `docs/API_CONTRACT.md` §6）
 //! - [`jobs`]：任务存储、切换互斥（同一时刻只允许一个 switch job）
 //! - [`switch`]：按 target 分派到 `workbuddy` / `cli`，其余返回 `not_supported`
+//! - [`sessions`]：会话枚举 / 详情 / 复制（WorkBuddy + CodeBuddy IDE）
 //! - [`probe`]：五端客户端探测
 //! - [`win`]：Windows 进程/窗口最小系统调用面（非 Windows 为空实现）
 //! - [`logging`]：强制脱敏的日志层（token 永不入日志）
@@ -19,13 +20,15 @@ pub mod jobs;
 pub mod logging;
 pub mod model;
 pub mod probe;
+pub mod sessions;
 pub mod switch;
 pub mod win;
 
 pub use api::{router, AppState};
 pub use jobs::{Job, JobRuntime};
 pub use model::{AccountPayload, SwitchInput, SwitchOptions, SwitchRequest, Target};
-pub use probe::{ClientsProbe, ClientsReport, ClientInfo, DefaultProbe};
+pub use probe::{ClientInfo, ClientsProbe, ClientsReport, DefaultProbe};
+pub use sessions::{AccountRef, Client as SessionClient, CopyRequest, SessionDetail, SessionSummary};
 pub use switch::{CoreRunner, RunError, SwitchRunner};
 
 /// 路径依赖的 `wb-switch-core` 版本（构建期从上游 `Cargo.toml` 读取）。

@@ -5,11 +5,12 @@
 //! - `GET /clients`
 //! - `POST /switch`（202 + `jobId`；冲突 409）
 //! - `GET /jobs/{id}`
+//! - `GET /sessions`、`POST /sessions/copy`、`GET /sessions/{client}/{id}`（会话第一片）
 
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -21,6 +22,7 @@ use crate::jobs::{Job, JobRuntime};
 use crate::logging;
 use crate::model::{SwitchInput, SwitchRequest};
 use crate::probe::{ClientsProbe, DefaultProbe};
+use crate::sessions::{self, AccountRef, Client as SessionClient, CopyRequest, CopyRunner};
 use crate::switch::CoreRunner;
 use crate::CORE_VERSION;
 
@@ -41,9 +43,24 @@ impl AppState {
     }
 
     /// 自定义组合（测试注入假探测器 / 假执行器）。
-    pub fn with_parts(probe: Arc<dyn ClientsProbe>, runner: Arc<dyn crate::switch::SwitchRunner>) -> Self {
+    pub fn with_parts(
+        probe: Arc<dyn ClientsProbe>,
+        runner: Arc<dyn crate::switch::SwitchRunner>,
+    ) -> Self {
         Self {
             runtime: Arc::new(JobRuntime::new(runner)),
+            probe,
+        }
+    }
+
+    /// 再加一个假会话复制执行器（会话相关测试用）。
+    pub fn with_runners(
+        probe: Arc<dyn ClientsProbe>,
+        runner: Arc<dyn crate::switch::SwitchRunner>,
+        copy_runner: Arc<dyn CopyRunner>,
+    ) -> Self {
+        Self {
+            runtime: Arc::new(JobRuntime::with_runners(runner, copy_runner)),
             probe,
         }
     }
@@ -56,6 +73,9 @@ pub fn router(state: AppState) -> Router {
         .route("/clients", get(clients))
         .route("/switch", post(start_switch))
         .route("/jobs/:id", get(get_job))
+        .route("/sessions", get(list_sessions))
+        .route("/sessions/copy", post(copy_sessions))
+        .route("/sessions/:client/:session_id", get(session_detail))
         .fallback(not_found)
         .with_state(state)
 }
@@ -106,6 +126,183 @@ async fn get_job(
         .job(&job_id)
         .map(Json)
         .ok_or_else(|| ApiError::job_not_found(&job_id))
+}
+
+// ---------------------------------------------------------------------------
+// 会话（第一片：workbuddy + ide）
+// ---------------------------------------------------------------------------
+
+/// `GET /sessions` 与 `GET /sessions/{client}/{id}` 的查询参数。
+///
+/// `roots` 用 `;` 或 `,` 分隔多条候选数据根（测试沙箱 / 非标准安装）；
+/// 为空时按客户端默认解析（WorkBuddy 用档位数据根，IDE 用
+/// `%LOCALAPPDATA%\CodeBuddyExtension\Data`）。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionsQuery {
+    #[serde(default)]
+    client: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    uid: Option<String>,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    roots: Option<String>,
+}
+
+/// `POST /sessions/copy` 的请求体。
+///
+/// sidecar 没有账号库，因此除契约里的 `fromAccountId` / `toAccountId` 外，
+/// 还需要主服务通过 `fromAccount` / `toAccount` 补上**客户端侧身份**（`uid` + `variant`）。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyBody {
+    client: String,
+    from_account_id: String,
+    to_account_id: String,
+    session_ids: Vec<String>,
+    #[serde(default)]
+    options: CopyOptionsBody,
+    #[serde(default)]
+    from_account: Option<AccountRefBody>,
+    #[serde(default)]
+    to_account: Option<AccountRefBody>,
+    #[serde(default)]
+    roots: Vec<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyOptionsBody {
+    #[serde(default)]
+    restart: Option<bool>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRefBody {
+    #[serde(default)]
+    uid: Option<String>,
+    #[serde(default)]
+    variant: Option<String>,
+}
+
+fn split_roots(raw: Option<&str>) -> Vec<std::path::PathBuf> {
+    raw.map(|text| {
+        text.split([';', ','])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default()
+}
+
+async fn list_sessions(
+    State(_state): State<AppState>,
+    Query(query): Query<SessionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let client = parse_client(query.client.as_deref())?;
+    let account = account_ref(&query)?;
+    let roots = split_roots(query.roots.as_deref());
+    let payload = tokio::task::spawn_blocking(move || sessions::list(client, &account, &roots))
+        .await
+        .map_err(|error| ApiError::internal(format!("会话枚举异常终止：{error}")))?
+        .map_err(run_error_to_api)?;
+    Ok(Json(payload))
+}
+
+async fn session_detail(
+    State(_state): State<AppState>,
+    Path((client, session_id)): Path<(String, String)>,
+    Query(query): Query<SessionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let client = parse_client(Some(&client))?;
+    let account = account_ref(&query)?;
+    let roots = split_roots(query.roots.as_deref());
+    let payload = tokio::task::spawn_blocking(move || {
+        sessions::detail(client, &account, &session_id, &roots)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("会话详情异常终止：{error}")))?
+    .map_err(run_error_to_api)?;
+    Ok(Json(payload))
+}
+
+async fn copy_sessions(
+    State(state): State<AppState>,
+    payload: Result<Json<CopyBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(body) = payload.map_err(|rejection| {
+        ApiError::invalid_request(format!("请求体解析失败：{}", rejection.body_text()))
+    })?;
+    let client = parse_client(Some(&body.client))?;
+    let from_account = body.from_account.unwrap_or_default();
+    let to_account = body.to_account.unwrap_or_default();
+    let request = CopyRequest {
+        client,
+        from: AccountRef {
+            id: body.from_account_id,
+            uid: from_account.uid,
+            variant: from_account.variant,
+        },
+        to: AccountRef {
+            id: body.to_account_id,
+            uid: to_account.uid,
+            variant: to_account.variant,
+        },
+        session_ids: body.session_ids,
+        restart: body.options.restart.unwrap_or(true),
+        roots: body
+            .roots
+            .iter()
+            .map(|root| std::path::PathBuf::from(root.trim()))
+            .filter(|root| !root.as_os_str().is_empty())
+            .collect(),
+    };
+
+    let job = state.runtime.start_session_copy(request)?;
+    logging::info(&format!(
+        "POST /sessions/copy client={} 已排队 job={}",
+        job.target, job.id
+    ));
+    Ok((StatusCode::ACCEPTED, Json(json!({ "jobId": job.id }))).into_response())
+}
+
+fn parse_client(raw: Option<&str>) -> Result<SessionClient, ApiError> {
+    let raw = raw.unwrap_or("").trim();
+    SessionClient::parse(raw).ok_or_else(|| {
+        ApiError::invalid_request(format!(
+            "未知 client: {raw}（本片支持 workbuddy / ide）"
+        ))
+    })
+}
+
+fn account_ref(query: &SessionsQuery) -> Result<AccountRef, ApiError> {
+    let id = query
+        .account_id
+        .clone()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| ApiError::invalid_request("accountId 不能为空"))?;
+    Ok(AccountRef {
+        id,
+        uid: query.uid.clone(),
+        variant: query.variant.clone(),
+    })
+}
+
+/// `RunError` → HTTP 错误体（会话读接口是同步的，也要保持同一套错误码与状态码）。
+fn run_error_to_api(error: crate::switch::RunError) -> ApiError {
+    let status = match error.code {
+        code::INVALID_REQUEST | code::NOT_SUPPORTED => StatusCode::BAD_REQUEST,
+        code::SESSION_NOT_FOUND => StatusCode::NOT_FOUND,
+        code::CLIENT_NOT_INSTALLED | code::CLIENT_STATE_ERROR => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError::new(status, error.code, error.message).with_details(error.details)
 }
 
 async fn not_found() -> ApiError {

@@ -36,6 +36,43 @@ ERROR_TYPES = {
     'content_filter',
 }
 
+#: Anthropic 的错误类型是另一套枚举（SDK 按 `error.type` 分支）。
+ANTHROPIC_ERROR_TYPES = {
+    'invalid_request_error',
+    'authentication_error',
+    'permission_error',
+    'not_found_error',
+    'request_too_large',
+    'rate_limit_error',
+    'api_error',
+    'overloaded_error',
+}
+
+
+def anthropic_type_for(status_code: int) -> str:
+    """HTTP 状态 → Anthropic 错误类型。"""
+    if status_code == 401:
+        return 'authentication_error'
+    if status_code == 403:
+        return 'permission_error'
+    if status_code == 404:
+        return 'not_found_error'
+    if status_code == 413:
+        return 'request_too_large'
+    if status_code == 429:
+        return 'rate_limit_error'
+    if status_code == 503 or status_code == 529:
+        return 'overloaded_error'
+    if status_code >= 500:
+        return 'api_error'
+    return 'invalid_request_error'
+
+
+def anthropic_body(message: str, *, status_code: int = 400, type: str | None = None) -> dict[str, Any]:  # noqa: A002
+    """Anthropic 原生错误体：`{"type":"error","error":{"type","message"}}`。"""
+    kind = type if type in ANTHROPIC_ERROR_TYPES else anthropic_type_for(status_code)
+    return {'type': 'error', 'error': {'type': kind, 'message': message}}
+
 
 class GatewayError(Exception):
     """网关错误：直接被异常处理器渲染成 OpenAI 错误体。"""
@@ -67,6 +104,10 @@ class GatewayError(Exception):
                 'code': self.code,
             }
         }
+
+    def anthropic_body(self) -> dict[str, Any]:
+        """Anthropic 协议的错误体（`/v1/messages` 用）。"""
+        return anthropic_body(self.message, status_code=self.status_code)
 
     def __repr__(self) -> str:  # 不带 message 之外的任何上下文，避免误带凭据
         return f'GatewayError(status={self.status_code}, code={self.code!r})'

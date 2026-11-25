@@ -21,6 +21,7 @@ import httpx
 from ..config import Settings
 from ..db import Database
 from . import auth as gateway_auth
+from . import logstore as gateway_logstore
 from . import pool as gateway_pool
 from . import upstream as gateway_upstream
 
@@ -38,6 +39,8 @@ class GatewayMetrics:
     first_token_ms: deque[int] = field(default_factory=lambda: deque(maxlen=200))
     total_ms: deque[int] = field(default_factory=lambda: deque(maxlen=200))
     error_kinds: Counter = field(default_factory=Counter)
+    #: 协议降级/丢弃类计数（如 thinking 丢弃）：不进错误统计，但要可观测。
+    notes: Counter = field(default_factory=Counter)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record(
@@ -62,6 +65,11 @@ class GatewayMetrics:
             if total_ms is not None and total_ms >= 0:
                 self.total_ms.append(int(total_ms))
 
+    def note(self, name: str) -> None:
+        """记一次「能力缺失导致的降级/丢弃」，供排障与后续统计读。"""
+        with self._lock:
+            self.notes[name] += 1
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             first = list(self.first_token_ms)
@@ -73,6 +81,7 @@ class GatewayMetrics:
                 'firstTokenMs': _percentiles(first),
                 'totalMs': _percentiles(total),
                 'errorKinds': dict(self.error_kinds),
+                'notes': dict(self.notes),
             }
 
     def reset(self) -> None:
@@ -83,6 +92,7 @@ class GatewayMetrics:
             self.first_token_ms.clear()
             self.total_ms.clear()
             self.error_kinds.clear()
+            self.notes.clear()
 
 
 def _percentiles(values: Iterable[int]) -> dict[str, int | None]:
@@ -130,6 +140,7 @@ class GatewayService:
     keys: gateway_auth.ApiKeyService
     pool: gateway_pool.AccountPool
     upstream: gateway_upstream.UpstreamClient
+    logs: gateway_logstore.RequestLogStore
     metrics: GatewayMetrics = field(default_factory=GatewayMetrics)
     models_cache: 'ModelsCache' = field(default_factory=lambda: ModelsCache())
 
@@ -149,6 +160,7 @@ class GatewayService:
             keys=gateway_auth.ApiKeyService(db, settings),
             pool=gateway_pool.AccountPool(store, settings),
             upstream=gateway_upstream.UpstreamClient(settings, transport=transport),
+            logs=gateway_logstore.RequestLogStore(db),
         )
 
     def now_ms(self, started: float) -> int:

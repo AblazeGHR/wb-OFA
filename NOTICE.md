@@ -47,10 +47,32 @@ OFA 的部分协议细节与实现思路来自下列项目，均按其许可证�
 
 ## workbuddy-manager（MIT，网关部分）
 
-- 来源：`server/routers/gateway.py`
+- 来源：`server/routers/gateway.py`、`responses.py`、`anthropic.py`
 - 用途：OpenAI 错误体形状（`{"error":{"message","type","code"}}`）、`/v1/models` 的
-  协议分流与「上游不可用 → 502」语义。
-- 使用方式：重写为 `ofa/gateway/{errors,models}.py`，错误体字段与状态码语义对齐。
+  协议分流与「上游不可用 → 502」语义；Responses 事件序列
+  （`response.created` / `output_item.added` / `output_text.delta` / `completed`，
+  每个事件必须带 `event:` 行）、`function_call_arguments.delta` 的分片透传、
+  `input_tokens` **含**缓存的 Responses 口径；Anthropic 的
+  `message_start → content_block_* → message_delta → message_stop` 顺序、
+  `input_tokens` **不含**缓存（`prompt - cache_read - cache_write`）的口径、
+  `count_tokens` 按字符类别估算（CJK≈1 字/token、其余≈4 字/token、每块加结构开销）。
+- 使用方式：重写为 `ofa/gateway/{errors,models,responses,anthropic}.py`，
+  事件字段与状态码语义对齐。
+
+## codebuddy2api（MIT）
+
+- 来源：`responses_adapter.py`、`anthropic_adapter.py`
+- 用途：Responses `input` item → chat messages 的映射表（`instructions` → system、
+  `function_call` 合并、`function_call_output` → `role: tool`、`tools` 扁平 → 嵌套）、
+  Anthropic `system` / `tool_use` / `tool_result` / `input_schema` 的字段映射。
+- 使用方式：按协议重写；**刻意不沿用**它的三处缺陷——响应侧不整包缓冲回放、
+  `tool_result` 必须先于同条 user 文本、thinking 不静默丢弃（本仓丢弃时会记 debug
+  与 `metrics.notes`）。
+
+## CangShui/workbuddy-gateway（无 License，只读思路）
+
+- 用途：仅确认「Thinking 块只在请求启用时才回译、历史 thinking 块不回传上游」这一
+  取舍方向；未复制任何代码。
 
 ## 第三方依赖
 

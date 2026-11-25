@@ -22,9 +22,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "tim
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
-uuid = { version = "1", features = ["v4"] }
+# v5：会话复制用「确定性新 id」实现幂等（同一 源会话→目标账号 永远得到同一个 id）。
+uuid = { version = "1", features = ["v4", "v5"] }
 # 与 wb-switch-core 同版本：沿用它那套 Electron 数据目录约定（%APPDATA% / XDG）。
 dirs = "5"
+# 会话探测/复制直接读写客户端 SQLite（WorkBuddy workbuddy.db）；版本与 core 保持一致，
+# bundled 让构建不依赖系统 sqlite3。
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

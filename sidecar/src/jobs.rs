@@ -1,11 +1,14 @@
-//! 任务（Job）存储、切换互斥与执行编排。
+//! 任务（Job）存储、客户端变更互斥与执行编排。
+//!
+//! 两类任务：
+//! - `switch.run`：切号（写客户端登录态 / 关重启客户端）；
+//! - `session.copy`：会话复制（写客户端会话数据）。
 //!
 //! 设计约束：
 //! - 任务只在内存里，sidecar 重启即清空（`API_CONTRACT.md` §6「sidecar 不持久化」）。
-//! - 同一时刻只允许一个切换任务：冲突返回 409 `switch_in_progress`。
+//! - 切号与会话复制**共用一把闸门**：两者都改客户端数据，并发会互相覆盖，冲突统一 409。
 //! - 任务进度/结果文案一律过 [`crate::logging::redact`]，避免凭据泄漏到 HTTP 响应。
-//! - 核心切号是阻塞调用（文件 IO + 进程等待），因此跑在 `spawn_blocking` 上，
-//!   不占用 async 运行时线程。
+//! - 核心动作是阻塞调用（文件 IO + 进程等待），因此跑在 `spawn_blocking` 上。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,12 +17,13 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::error::ApiError;
+use crate::error::{code, ApiError};
 use crate::logging;
 use crate::model::SwitchInput;
+use crate::sessions::{self, CopyRequest, CopyRunner, RealCopyRunner};
 use crate::switch::{RunError, SwitchRunner};
 
-/// 任务类型（与主服务 `Job.type` 对齐）。
+/// 切号任务类型（与主服务 `Job.type` 对齐）。
 pub const JOB_KIND_SWITCH: &str = "switch.run";
 
 /// 内存里保留的任务上限；超出后按创建顺序淘汰已结束的任务。
@@ -48,16 +52,16 @@ pub struct Job {
     pub error: Option<Value>,
     pub created_at: String,
     pub updated_at: String,
-    /// 冗余字段：主服务按 target 过滤/对账时不必再回查请求体。
+    /// 冗余字段：主服务按 target（切号目标 / 会话客户端）过滤时不必回查请求体。
     pub target: String,
 }
 
 impl Job {
-    fn new(id: &str, target: &str) -> Self {
+    fn new(id: &str, kind: &str, target: &str) -> Self {
         let now = logging::now_iso();
         Self {
             id: id.to_string(),
-            kind: JOB_KIND_SWITCH.to_string(),
+            kind: kind.to_string(),
             status: status::QUEUED,
             progress: 0,
             total: 100,
@@ -145,7 +149,7 @@ impl JobStore {
     }
 }
 
-/// 切换互斥闸门。
+/// 客户端数据变更闸门（切号与会话复制共用）。
 #[derive(Default)]
 pub struct SwitchGuard {
     active: AtomicBool,
@@ -202,14 +206,21 @@ pub struct JobRuntime {
     jobs: JobStore,
     guard: Arc<SwitchGuard>,
     runner: Arc<dyn SwitchRunner>,
+    copy_runner: Arc<dyn CopyRunner>,
 }
 
 impl JobRuntime {
     pub fn new(runner: Arc<dyn SwitchRunner>) -> Self {
+        Self::with_runners(runner, Arc::new(RealCopyRunner))
+    }
+
+    /// 自定义执行器组合（测试注入假实现）。
+    pub fn with_runners(runner: Arc<dyn SwitchRunner>, copy_runner: Arc<dyn CopyRunner>) -> Self {
         Self {
             jobs: JobStore::new(),
             guard: Arc::new(SwitchGuard::default()),
             runner,
+            copy_runner,
         }
     }
 
@@ -222,58 +233,96 @@ impl JobRuntime {
         &self.jobs
     }
 
-    /// 是否已有切换任务在跑。
+    /// 当前是否有客户端变更任务在跑（切号或会话复制）。
     pub fn switch_in_progress(&self) -> Option<String> {
         self.guard.current()
     }
 
     /// 创建并启动一个切换任务；冲突返回 409。
     pub fn start_switch(&self, input: SwitchInput) -> Result<Job, ApiError> {
+        let target = input.target.as_str().to_string();
+        let account_id = input.account.id.clone();
+        let secrets = input.account.secrets();
+        let runner = self.runner.clone();
         let job_id = format!("job_{}", uuid::Uuid::new_v4().simple());
         if !self.guard.try_acquire(&job_id) {
             return Err(ApiError::switch_in_progress(self.guard.current()));
         }
 
-        let job = Job::new(&job_id, input.target.as_str());
+        let job = Job::new(&job_id, JOB_KIND_SWITCH, &target);
         self.jobs.insert(job.clone());
-
-        let runner = self.runner.clone();
         let jobs = self.jobs.clone();
         let release = GuardRelease {
             guard: self.guard.clone(),
             job_id: job_id.clone(),
         };
-
         tokio::spawn(async move {
-            // 先绑定 RAII 释放器：任何退出路径（含 panic 展开）都会释放闸门。
             let _release = release;
-            run_job(runner, jobs, input, job_id).await;
+            let label = format!("target={} account={}", target, account_id);
+            let work = move |progress: &dyn Fn(u32, &str)| runner.run(&input, progress);
+            run_job(jobs, job_id, label, secrets, Box::new(work)).await;
+        });
+
+        Ok(job)
+    }
+
+    /// 创建并启动一个会话复制任务；与切号共用闸门，冲突 409 `session_copy_in_progress`。
+    pub fn start_session_copy(&self, request: CopyRequest) -> Result<Job, ApiError> {
+        request.validate().map_err(|error| {
+            if error.code == code::NOT_SUPPORTED {
+                ApiError::not_supported(error.message)
+            } else {
+                ApiError::invalid_request(error.message)
+            }
+        })?;
+        let job_id = format!("job_{}", uuid::Uuid::new_v4().simple());
+        if !self.guard.try_acquire(&job_id) {
+            return Err(ApiError::copy_in_progress(self.guard.current()));
+        }
+
+        let target = request.client.as_str().to_string();
+        let label = format!(
+            "client={} {}→{} sessions={}",
+            target,
+            request.from.id,
+            request.to.id,
+            request.session_ids.len()
+        );
+        let job = Job::new(&job_id, sessions::JOB_KIND_COPY, &target);
+        self.jobs.insert(job.clone());
+
+        let copy_runner = self.copy_runner.clone();
+        let jobs = self.jobs.clone();
+        let release = GuardRelease {
+            guard: self.guard.clone(),
+            job_id: job_id.clone(),
+        };
+        tokio::spawn(async move {
+            let _release = release;
+            let work = move |progress: &dyn Fn(u32, &str)| copy_runner.run(&request, progress);
+            // 会话复制不需要任何凭据：`secrets` 传空。
+            run_job(jobs, job_id, label, Vec::new(), Box::new(work)).await;
         });
 
         Ok(job)
     }
 }
 
-/// 实际执行体：进度回写 + 状态收尾。
+/// 任务执行体：进度回写 + 状态收尾 + 凭据登记/释放。
 async fn run_job(
-    runner: Arc<dyn SwitchRunner>,
     jobs: JobStore,
-    input: SwitchInput,
     job_id: String,
+    label: String,
+    secrets: Vec<String>,
+    work: Box<dyn FnOnce(&dyn Fn(u32, &str)) -> Result<Value, RunError> + Send>,
 ) {
-    let account_id = input.account.id.clone();
     jobs.update(&job_id, |job| {
         job.status = status::RUNNING;
         job.message = "已开始".to_string();
     });
-    logging::info(&format!(
-        "job {job_id} 开始：target={} account={}",
-        input.target.as_str(),
-        account_id
-    ));
+    logging::info(&format!("job {job_id} 开始：{label}"));
 
     // 凭据登记只在执行期间生效：任务收尾时由 `SecretsGuard` 按引用计数释放。
-    let secrets = input.account.secrets();
     logging::register_secrets(secrets.clone());
     let _secrets_guard = SecretsGuard(secrets);
 
@@ -289,15 +338,20 @@ async fn run_job(
         });
     };
 
-    let joined = tokio::task::spawn_blocking(move || runner.run(&input, &progress)).await;
+    let joined = tokio::task::spawn_blocking(move || work(&progress)).await;
 
     match joined {
         Ok(Ok(value)) => {
             let value = logging::redact_json(&value);
+            let summary = value
+                .get("copiedCount")
+                .and_then(Value::as_u64)
+                .map(|count| format!("复制 {count} 个会话"))
+                .unwrap_or_else(|| "切换完成".to_string());
             jobs.update(&job_id, |job| {
                 job.status = status::DONE;
                 job.progress = 100;
-                job.message = "切换完成".to_string();
+                job.message = summary;
                 job.result = value;
                 job.error = None;
             });
@@ -354,7 +408,7 @@ mod tests {
         let mut jobs = Vec::new();
         for index in 0..(MAX_JOBS + 5) {
             let id = format!("job_{index}");
-            let mut job = Job::new(&id, "workbuddy");
+            let mut job = Job::new(&id, JOB_KIND_SWITCH, "workbuddy");
             job.status = status::DONE;
             store.insert(job);
             jobs.push(id);
@@ -380,7 +434,7 @@ mod tests {
 
     #[test]
     fn job_serialization_uses_contract_field_names() {
-        let job = Job::new("job_1", "workbuddy");
+        let job = Job::new("job_1", JOB_KIND_SWITCH, "workbuddy");
         let value = serde_json::to_value(&job).unwrap();
         assert_eq!(value["type"], "switch.run");
         assert_eq!(value["status"], "queued");
@@ -388,5 +442,11 @@ mod tests {
         assert!(value["error"].is_null());
         assert!(value.get("createdAt").is_some());
         assert!(value.get("target").is_some());
+
+        let copy = Job::new("job_2", sessions::JOB_KIND_COPY, "ide");
+        assert_eq!(
+            serde_json::to_value(&copy).unwrap()["type"],
+            "session.copy"
+        );
     }
 }

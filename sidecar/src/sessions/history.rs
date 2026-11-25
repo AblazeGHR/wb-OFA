@@ -238,7 +238,8 @@ pub fn detail(
     let conversation_dir = summary
         .workspace
         .as_deref()
-        .map(|hash| history_root(spec, root, uid).join(hash).join(session_id));
+        .map(|hash| history_root(spec, root, uid).join(hash).join(session_id))
+        .filter(|dir| crate::security::check_inside(root, dir).is_ok());
     let first_user_message = conversation_dir
         .as_deref()
         .and_then(first_user_message);
@@ -448,6 +449,9 @@ pub fn copy_one(
     let source_dir = history_root(spec, source_root, source_uid)
         .join(&workspace)
         .join(session_id);
+    if let Err(reason) = crate::security::check_inside(source_root, &source_dir) {
+        return Err(copy_error("path_out_of_root", reason));
+    }
     if !source_dir.is_dir() {
         return Err(copy_error(
             "session_body_missing",
@@ -467,6 +471,9 @@ pub fn copy_one(
     .to_string();
 
     let target_ws_dir = history_root(spec, target_root, target_uid).join(&workspace);
+    if let Err(reason) = crate::security::check_inside(target_root, &target_ws_dir) {
+        return Err(copy_error("path_out_of_root", reason));
+    }
     let target_index_path = target_ws_dir.join("index.json");
     let mut target_index = read_json(&target_index_path).unwrap_or_else(|| json!({}));
 
@@ -602,6 +609,7 @@ pub(crate) fn read_content(
     let dir = history_root(spec, root, uid)
         .join(&workspace)
         .join(conversation_id);
+    crate::security::check_inside(root, &dir).map_err(SyncError::failed)?;
     let index = read_json(&dir.join("index.json")).ok_or_else(|| {
         SyncError::failed(format!("会话 index.json 缺失或损坏：{}", dir.display()))
     })?;

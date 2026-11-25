@@ -23,6 +23,7 @@ use crate::jobs::{Job, JobRuntime};
 use crate::logging;
 use crate::model::{SwitchInput, SwitchRequest};
 use crate::probe::{ClientsProbe, DefaultProbe};
+use crate::security::{self, SecurityConfig};
 use crate::sessions::sync::{self as session_sync, LinkCopy, SessionLink, SyncRequest};
 use crate::sessions::{self, AccountRef, Client as SessionClient, CopyRequest, CopyRunner};
 use crate::switch::CoreRunner;
@@ -33,14 +34,17 @@ use crate::CORE_VERSION;
 pub struct AppState {
     pub runtime: Arc<JobRuntime>,
     pub probe: Arc<dyn ClientsProbe>,
+    /// 可选鉴权 + roots 策略（生产从环境变量读；测试可直接构造）。
+    pub security: Arc<SecurityConfig>,
 }
 
 impl AppState {
-    /// 生产组合：真实探测器 + core 执行器。
+    /// 生产组合：真实探测器 + core 执行器 + 环境变量里的安全配置。
     pub fn production() -> Self {
         Self {
             runtime: Arc::new(JobRuntime::new(Arc::new(CoreRunner::new()))),
             probe: Arc::new(DefaultProbe),
+            security: security::production_config(),
         }
     }
 
@@ -52,6 +56,7 @@ impl AppState {
         Self {
             runtime: Arc::new(JobRuntime::new(runner)),
             probe,
+            security: Arc::new(SecurityConfig::permissive()),
         }
     }
 
@@ -64,12 +69,20 @@ impl AppState {
         Self {
             runtime: Arc::new(JobRuntime::with_runners(runner, copy_runner)),
             probe,
+            security: Arc::new(SecurityConfig::permissive()),
         }
+    }
+
+    /// 覆盖安全配置（测试鉴权 / roots 策略）。
+    pub fn with_security(mut self, security: Arc<SecurityConfig>) -> Self {
+        self.security = security;
+        self
     }
 }
 
 /// 构造路由。
 pub fn router(state: AppState) -> Router {
+    let security = state.security.clone();
     Router::new()
         .route("/health", get(health))
         .route("/clients", get(clients))
@@ -81,6 +94,40 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/sync", post(sync_sessions))
         .fallback(not_found)
         .with_state(state)
+        // 鉴权在路由层统一处理：`GET /health` 永远放行，其余端点按配置校验 token。
+        .layer(axum::middleware::from_fn_with_state(
+            security,
+            require_token,
+        ))
+}
+
+/// 可选鉴权中间件：未配置 token 时等价于不挂载（本地开发）。
+async fn require_token(
+    State(security): State<Arc<SecurityConfig>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    let Some(expected) = security.token() else {
+        return Ok(next.run(request).await);
+    };
+    // 健康检查是主服务探活用的，不要求鉴权（也避免它自己成为被探测面）。
+    if request.uri().path() == "/health" {
+        return Ok(next.run(request).await);
+    }
+    let provided = request
+        .headers()
+        .get(security::token_header())
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !security::constant_time_eq(expected, provided) {
+        logging::warn(&format!(
+            "拒绝未授权请求：{} {}",
+            request.method(),
+            request.uri().path()
+        ));
+        return Err(ApiError::unauthorized());
+    }
+    Ok(next.run(request).await)
 }
 
 async fn health() -> Json<Value> {
@@ -204,12 +251,14 @@ fn split_roots(raw: Option<&str>) -> Vec<std::path::PathBuf> {
 }
 
 async fn list_sessions(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Query(query): Query<SessionsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let client = parse_client(query.client.as_deref())?;
     let account = account_ref(&query)?;
     let roots = split_roots(query.roots.as_deref());
+    // roots 必须落在用户目录（或显式放行的前缀）内：越界直接 400，不落到任何文件操作。
+    state.security.validate_roots(&roots)?;
     let payload = tokio::task::spawn_blocking(move || sessions::list(client, &account, &roots))
         .await
         .map_err(|error| ApiError::internal(format!("会话枚举异常终止：{error}")))?
@@ -218,13 +267,14 @@ async fn list_sessions(
 }
 
 async fn session_detail(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path((client, session_id)): Path<(String, String)>,
     Query(query): Query<SessionsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let client = parse_client(Some(&client))?;
     let account = account_ref(&query)?;
     let roots = split_roots(query.roots.as_deref());
+    state.security.validate_roots(&roots)?;
     let payload = tokio::task::spawn_blocking(move || {
         sessions::detail(client, &account, &session_id, &roots)
     })
@@ -266,6 +316,7 @@ async fn copy_sessions(
             .collect(),
     };
 
+    state.security.validate_roots(&request.roots)?;
     let job = state.runtime.start_session_copy(request)?;
     logging::info(&format!(
         "POST /sessions/copy client={} 已排队 job={}",
@@ -346,6 +397,7 @@ async fn sync_sessions(
             .collect(),
     };
     // 先校验参数（400），再抢闸门（409）：参数错的请求不该抢到锁、也不该冒充并发冲突。
+    state.security.validate_roots(&request.roots)?;
     request.validate().map_err(run_error_to_api)?;
     let _lock = state
         .runtime

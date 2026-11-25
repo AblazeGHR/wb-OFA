@@ -198,6 +198,10 @@ impl CopyRequest {
         if self.session_ids.is_empty() {
             return Err(RunError::invalid_request("sessionIds 不能为空"));
         }
+        for session_id in &self.session_ids {
+            crate::security::validate_session_id(session_id)
+                .map_err(|error| RunError::new(error.code, error.message))?;
+        }
         let from_uid = self
             .from
             .uid()
@@ -356,10 +360,8 @@ pub fn detail(
             client.as_str()
         )));
     }
-    let session_id = session_id.trim();
-    if session_id.is_empty() {
-        return Err(RunError::invalid_request("sessionId 不能为空"));
-    }
+    let session_id = crate::security::validate_session_id(session_id)
+        .map_err(|error| RunError::new(error.code, error.message))?;
     let uid = account.uid();
     let roots = resolve_roots(client, roots, account.variant())?;
     let mut last_error: Option<RunError> = None;

@@ -22,6 +22,10 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 | GET | `/sessions/{client}/{id}` | 会话详情（标题 / 首条用户消息摘要 / 消息数） |
 | POST | `/sessions/sync` | 关联同步原语（同步返回判定结果；与切号共用闸门） |
 
+**可选鉴权**：设置 `OFA_SIDECAR_TOKEN` 后，除 `GET /health` 外所有端点要求
+`X-OFA-Sidecar-Token: <token>`（恒时比较）；未设置时保持本地开发行为，启动日志打 warning。
+错误码 `unauthorized`（401）。
+
 错误统一为 `{"error":{"code","message","details"}}`（错误码见契约 §7；本服务额外使用
 `client_running`、`client_not_installed`、`client_state_error`、`process_error`、`io_error`）。
 
@@ -265,6 +269,30 @@ else:
 
 ## 5. 安全边界
 
+### 5.1 可选鉴权
+
+- `OFA_SIDECAR_TOKEN` 非空时：除 `GET /health` 外**所有**端点（含 404 fallback）要求
+  `X-OFA-Sidecar-Token`，比较实现是「两边先 SHA-256，再逐字节异或折叠」——长度差异不产生
+  短路，失败统一 401 `unauthorized`，不回显期望值。
+- 未设置时保持现状（本地开发）；启动日志会打一条 warning 提醒当前无鉴权。
+- `/health` 有意豁免：它是主服务探活路径，且不返回任何业务数据。
+
+### 5.2 输入校验与路径逃逸防护
+
+- **会话 id**：`sessionId` / `link.sourceSessionId` / `link.copies[].sessionId` 一律要求
+  `^[A-Za-z0-9_-]{1,128}$`（逐字符判定，无正则依赖）；`../`、`..\`、盘符绝对路径、
+  NUL 字节、超长一律 400 `invalid_request`，在创建 job / 抢闸门之前就被挡下。
+- **roots 策略**：请求里的 `roots` 先解析（canonicalize 已存在的最深祖先），必须位于
+  `%USERPROFILE%`（或 `HOME`）下；越界 400 `invalid_request`。`OFA_SIDECAR_ALLOW_ROOTS`
+  可显式放行额外前缀（测试/特殊部署），仍逐条解析后比较。
+- **路径包含**：所有由客户端数据根拼出的路径（正文文件、会话目录、工作区索引、临时目录）
+  在读写前都做「canonicalize 后 must start_with 数据根」校验；`../` 与指向外部的符号链接
+  都会落到根外被拒绝（复制/同步/详情同一套）。
+- **错误体脱敏**：`ApiError` 出口统一把绝对路径（盘符 / UNC / POSIX）替换成 `<path>`，
+  `details` 里的字符串同样处理——错误响应不泄露路径全名。
+
+### 5.3 其他
+
 - token 只在 sidecar 内存里存在，**绝不落盘**：`POST /switch` 的凭据在任务结束时随
   `AccountPayload` 一起释放；任务对象只保留 `uidMasked` / 昵称 / 文件路径。
 - **日志强制脱敏**：`logging::redact` 会把当前任务登记过的凭据替换成 `<redacted>`，
@@ -304,6 +332,10 @@ CARGO_HOME=E:/rust/cargo cargo test
   四态（`noop` / `appended` / `conflict` / `overwritten`）对 WorkBuddy 与 history 树各测一遍，
   外加 `targetAhead`、基线命中/陈旧、基线缺失的保守行为、覆盖时的 id 重映射、
   非法请求不占闸门、HTTP 层的 200 与 409（`session_sync_in_progress`）。
+- `tests/security.rs`：鉴权（缺/错/等长错/空 token 401、正确 token 200、`/health` 豁免）、
+  会话 id 非法集合（`../`、`..\`、盘符绝对路径、`/etc/passwd`、NUL、129 字符）、
+  roots 越界 400 且错误体不回显路径、放行白名单、符号链接逃逸（无法建链接时跳过）、
+  合法沙箱路径仍可用。
 - `tests/switch_clients.rs`：ide / vscode / jetbrains / all 的沙箱测试：
   - 数据目录一律用 `Deps { data_dir / config_root }` 覆盖到临时目录；
   - 进程一律注入 `FakeControl`（真实关闭/启动一次都不会发生）；
@@ -351,6 +383,7 @@ sidecar/
 │   ├── error.rs     # 统一错误体
 │   ├── logging.rs   # 强制脱敏日志
 │   ├── probe.rs     # 五端探测（runningKnown / supported / version）
+│   ├── security.rs  # 可选鉴权 / id 与 roots 校验 / 路径包含 / 错误体脱敏
 │   ├── sessions/    # 枚举 / 详情 / 复制 / 同步（workbuddy.rs + history.rs + sync.rs）
 │   ├── win.rs       # Windows 进程与窗口最小系统调用面（非 Windows 空实现）
 │   └── switch/
@@ -368,7 +401,8 @@ sidecar/
 │   ├── switch_core.rs
 │   ├── switch_clients.rs
 │   ├── sessions.rs
-│   └── sync.rs
+│   ├── sync.rs
+│   └── security.rs
 ├── run.ps1 / run.sh
 └── README.md
 ```

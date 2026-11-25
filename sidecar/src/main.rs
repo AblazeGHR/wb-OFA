@@ -79,6 +79,18 @@ fn serve(addr: SocketAddr) -> ExitCode {
         logging::info(&format!(
             "ofa-sidecar 启动：http://{addr}（wb-switch-core {CORE_VERSION}）"
         ));
+        // 安全姿态必须在启动日志里说清楚：默认无鉴权只适合本机开发。
+        if std::env::var(ofa_sidecar::security::TOKEN_ENV)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+        {
+            logging::info("已启用 X-OFA-Sidecar-Token 鉴权（GET /health 除外）");
+        } else {
+            logging::warn(&format!(
+                "未设置 {}：sidecar 无鉴权，仅限本机开发使用",
+                ofa_sidecar::security::TOKEN_ENV
+            ));
+        }
         let app = router(AppState::production());
         let served = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())

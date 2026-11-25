@@ -26,7 +26,7 @@ dev = [
 ofa = "ofa.cli:main"
 
 [tool.setuptools]
-packages = ["ofa", "ofa.api", "ofa.accounts", "ofa.gateway", "ofa.security", "ofa.tencent"]
+packages = ["ofa", "ofa.api", "ofa.accounts", "ofa.gateway", "ofa.security", "ofa.tencent", "ofa.tokenstats"]
 
 [tool.setuptools.package-data]
 ofa = ["migrations/*.sql"]

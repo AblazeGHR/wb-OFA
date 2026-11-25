@@ -125,3 +125,56 @@ export interface ApiErrorDetail {
 export interface ApiErrorBody {
   error: ApiErrorDetail
 }
+
+/** 三组调度任务（第二片：签到 / 保活 / 活跃）。 */
+export type ScheduleKind = 'checkin' | 'keepalive' | 'active'
+
+/** times 为 "HH:MM" 字符串，服务端保证升序去重且最多 6 个。 */
+export interface ScheduleTimes {
+  enabled: boolean
+  times: string[]
+}
+
+export interface SchedulerSettings {
+  checkin: ScheduleTimes
+  keepalive: ScheduleTimes
+  active: ScheduleTimes
+}
+
+export interface CreditsSettings {
+  /** 积分缓存有效期（秒）。 */
+  cacheTtlSec: number
+  /** 超过该秒数视为过期（stale）。 */
+  staleSec: number
+}
+
+/** GET /api/settings —— 顶层对象，不再包一层 settings。 */
+export interface Settings {
+  scheduler: SchedulerSettings
+  credits: CreditsSettings
+}
+
+/** PUT /api/settings 允许只传要改的段/字段。 */
+export type SettingsPatch = {
+  scheduler?: Partial<Record<ScheduleKind, Partial<ScheduleTimes>>>
+  credits?: Partial<CreditsSettings>
+}
+
+/** 任务日志类型；travel 来自 DB schema 的 checkin_logs.kind。 */
+export type CheckinKind = 'checkin' | 'travel' | 'active' | 'keepalive'
+
+export type CheckinLogStatus = 'ok' | 'already' | 'failed' | 'skipped'
+
+export interface CheckinLog {
+  id: number
+  accountId: string
+  kind: CheckinKind
+  status: CheckinLogStatus
+  message: string
+  createdAt: string
+}
+
+/** GET /api/checkin/logs?accountId=&limit= */
+export interface CheckinLogsResponse {
+  logs: CheckinLog[]
+}

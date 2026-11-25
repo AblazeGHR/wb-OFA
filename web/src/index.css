@@ -1,7 +1,16 @@
 @import "tailwindcss";
 
-/* 深浅色使用 class 策略，由 index.html 首帧脚本与 theme.ts 共同维护 */
-@custom-variant dark (&:where(.dark, .dark *));
+/*
+ * 主题策略（三态：light / night / system，见 src/lib/theme.ts）
+ *
+ * - 触发类名是 <html class="night">，由 index.html 首帧脚本与 useTheme 共同维护；
+ * - 保留 Tailwind 的 `dark:` 前缀，但把变体作用域改成 .night，
+ *   这样全站组件不用重写 class 名，语义上仍读作“夜晚态”；
+ * - slate 标度在 .night 作用域内整体重映射为夜晚调色板：
+ *     底 #0f1115（不用纯黑） → 卡片 #171b23 → 悬浮/描边 #232a36 → 分隔 #333b49
+ *   正文 #e8eef6 对 #0f1115 对比度 ≈ 15:1，次要文字 #9aa6b8 ≈ 7:1，满足 WCAG AA。
+ */
+@custom-variant dark (&:where(.night, .night *));
 
 @theme {
   /* 只用系统字体栈，不引入任何 CJK 字体包（见 ARCHITECTURE §5） */
@@ -22,6 +31,36 @@
 
   body {
     @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+
+  /* 夜晚调色板：只重映射中性色标度，状态色沿用各自 dark: 变体 */
+  .night {
+    --color-slate-50: #f4f7fb;
+    --color-slate-100: #e8eef6;
+    --color-slate-200: #d5dfeb;
+    --color-slate-300: #c2ccdb;
+    --color-slate-400: #9aa6b8;
+    --color-slate-500: #8894a6;
+    --color-slate-600: #7c8798;
+    --color-slate-700: #333b49;
+    --color-slate-800: #232a36;
+    --color-slate-900: #171b23;
+    --color-slate-950: #0f1115;
+    scrollbar-color: #333b49 transparent;
+  }
+
+  .night ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .night ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .night ::-webkit-scrollbar-thumb {
+    background-color: #333b49;
+    border-radius: 9999px;
   }
 
   /* 焦点可见性统一走键盘态，避免鼠标点击出现描边 */

@@ -55,7 +55,7 @@ export function Sidebar() {
       </nav>
 
       <div className="hidden border-t border-slate-200 px-3 py-3 text-[11px] leading-relaxed text-slate-400 md:block dark:border-slate-800 dark:text-slate-500">
-        <div>M1 · 账号与登录</div>
+        <div>M1/M2 · 账号与任务</div>
         <div>单机 · 仅本机访问</div>
       </div>
     </aside>

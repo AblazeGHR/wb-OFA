@@ -180,6 +180,15 @@ export function IconClock(props: IconProps) {
   )
 }
 
+export function IconTasks(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9 4h6a1.5 1.5 0 0 1 1.5 1.5V6H17a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h.5V5.5A1.5 1.5 0 0 1 9 4z" />
+      <path d="M8.5 11.5 11 14l4.5-4.5" />
+    </Svg>
+  )
+}
+
 export function IconSpinner({ className = 'h-4 w-4', ...rest }: IconProps) {
   return (
     <Svg className={`animate-spin ${className}`} {...rest}>

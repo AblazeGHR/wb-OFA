@@ -1,9 +1,11 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach } from 'vitest'
+import { __resetThemeStore } from '../lib/theme'
 
 beforeEach(() => {
   localStorage.clear()
+  __resetThemeStore()
 })
 
 afterEach(() => {

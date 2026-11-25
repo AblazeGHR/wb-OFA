@@ -5,6 +5,7 @@ import {
   IconLogs,
   IconSettings,
   IconStats,
+  IconTasks,
 } from '../ui/icons'
 
 export interface NavItem {
@@ -22,7 +23,13 @@ export const NAV_ITEMS: NavItem[] = [
     to: '/accounts',
     label: '账号',
     icon: IconAccounts,
-    summary: '账号库、扫码登录、积分查询（M1）',
+    summary: '账号库、扫码登录、积分查询、签到（M1/M2）',
+  },
+  {
+    to: '/tasks',
+    label: '任务',
+    icon: IconTasks,
+    summary: '签到/活跃/保活任务记录',
   },
   {
     to: '/gateway',
@@ -49,7 +56,6 @@ export const NAV_ITEMS: NavItem[] = [
     to: '/settings',
     label: '设置',
     icon: IconSettings,
-    summary: '服务配置、代理与审计',
-    milestone: 'M3',
+    summary: '调度、积分缓存与外观',
   },
 ]

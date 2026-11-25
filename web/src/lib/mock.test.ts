@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { api } from './api'
-import { resetMock } from './mock'
+import { mockCheckinLogs, mockSettings, resetMock } from './mock'
 
 /** 全部走 mock 通道：验证 VITE_MOCK=1 时前端可独立跑通契约流程。 */
 function useMock(overrides: Parameters<typeof resetMock>[0] = {}): void {
@@ -179,6 +179,130 @@ describe('mock 删除账号', () => {
     useMock()
 
     await expect(api.deleteAccount('acc_missing')).rejects.toMatchObject({
+      status: 404,
+      code: 'account_not_found',
+    })
+  })
+})
+
+describe('mock 设置接口', () => {
+  it('返回契约形状：scheduler + credits，times 为 HH:MM', async () => {
+    useMock()
+
+    const settings = await api.getSettings()
+
+    expect(settings.scheduler.checkin).toEqual({ enabled: true, times: ['09:00'] })
+    expect(settings.scheduler.keepalive).toEqual({ enabled: true, times: ['22:00'] })
+    expect(settings.scheduler.active).toEqual({ enabled: false, times: ['10:00'] })
+    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+  })
+
+  it('部分补丁只改指定字段，返回完整配置', async () => {
+    useMock()
+
+    const updated = await api.updateSettings({
+      scheduler: { checkin: { enabled: false, times: ['18:00', '09:00', '09:00'] } },
+    })
+
+    // 服务端负责去重升序
+    expect(updated.scheduler.checkin).toEqual({ enabled: false, times: ['09:00', '18:00'] })
+    expect(updated.scheduler.keepalive).toEqual({ enabled: true, times: ['22:00'] })
+    expect(updated.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+
+    const credits = await api.updateSettings({ credits: { staleSec: 600 } })
+    expect(credits.credits).toEqual({ cacheTtlSec: 60, staleSec: 600 })
+    expect(mockSettings()).toEqual(credits)
+  })
+
+  it('非法值返回 422 且不落库', async () => {
+    useMock()
+
+    await expect(
+      api.updateSettings({ scheduler: { checkin: { times: ['24:00'] } } }),
+    ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
+
+    await expect(
+      api.updateSettings({
+        scheduler: {
+          checkin: { times: ['01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00'] },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
+
+    await expect(
+      api.updateSettings({ credits: { cacheTtlSec: 0 } }),
+    ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
+
+    expect(mockSettings().scheduler.checkin.times).toEqual(['09:00'])
+  })
+})
+
+describe('mock 任务日志接口', () => {
+  it('按 id 倒序返回最近 N 条，且没有分页游标', async () => {
+    useMock()
+
+    const first = await api.listCheckinLogs({ limit: 10 })
+    expect(first.logs).toHaveLength(10)
+    expect(first.logs[0].id).toBe(48)
+    expect(first.logs[9].id).toBe(39)
+    expect(first).not.toHaveProperty('nextBefore')
+  })
+
+  it('支持 accountId 筛选，limit 夹在 1..500', async () => {
+    useMock()
+
+    const byAccount = await api.listCheckinLogs({ accountId: 'acc_mock_ai_01', limit: 5 })
+    expect(byAccount.logs).toHaveLength(5)
+    expect(byAccount.logs.every((log) => log.accountId === 'acc_mock_ai_01')).toBe(true)
+
+    const huge = await api.listCheckinLogs({ limit: 9999 })
+    expect(huge.logs).toHaveLength(48)
+
+    const tiny = await api.listCheckinLogs({ limit: 0 })
+    expect(tiny.logs).toHaveLength(1)
+  })
+})
+
+describe('mock 签到任务', () => {
+  it('全部签到完成后写入日志并更新 lastCheckinAt', async () => {
+    useMock()
+    const before = mockCheckinLogs().length
+
+    const { jobId } = await api.checkinAll()
+    let job = await api.getJob(jobId)
+    let guard = 0
+    while (job.status !== 'done' && guard < 10) {
+      job = await api.getJob(jobId)
+      guard += 1
+    }
+
+    expect(job.status).toBe('done')
+    expect(job.type).toBe('checkin.run')
+    expect(job.total).toBe(3)
+    expect(job.progress).toBe(3)
+
+    const logs = mockCheckinLogs()
+    expect(logs.length).toBe(before + 3)
+    expect(logs.at(-1)?.kind).toBe('checkin')
+    expect(logs.at(-1)?.status).toBe('ok')
+
+    const accounts = (await api.listAccounts()).accounts
+    expect(accounts.every((account) => account.lastCheckinAt !== null)).toBe(true)
+  })
+
+  it('单账号签到 job.total 为 1，未知账号 404', async () => {
+    useMock()
+
+    const { jobId } = await api.checkinAccount('acc_mock_cn_01')
+    const job = await api.getJob(jobId)
+    expect(job.total).toBe(1)
+    expect(job.type).toBe('checkin.run')
+
+    // 重复提交返回同一个进行中的 job
+    const again = await api.checkinAccount('acc_mock_cn_01')
+    expect(again.jobId).toBe(jobId)
+
+    await expect(api.checkinAccount('acc_missing')).rejects.toMatchObject({
       status: 404,
       code: 'account_not_found',
     })

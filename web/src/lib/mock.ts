@@ -4,6 +4,10 @@ import type {
   Account,
   AccountsSnapshot,
   ApiErrorBody,
+  CheckinKind,
+  CheckinLog,
+  CheckinLogStatus,
+  CheckinLogsResponse,
   Health,
   Job,
   JobAccepted,
@@ -11,6 +15,9 @@ import type {
   LoginFlow,
   LoginFlowStatus,
   LoginStartResponse,
+  ScheduleKind,
+  ScheduleTimes,
+  Settings,
   Variant,
 } from './types'
 
@@ -41,6 +48,10 @@ export interface MockOptions {
   accounts?: Account[]
   /** 登录流程每次轮询推进到的状态序列，最后一个会一直保持。 */
   loginSequence?: LoginFlowStatus[]
+  /** 覆盖调度/积分缓存配置。 */
+  settings?: Settings
+  /** 覆盖任务日志；不传则按样例账号生成。 */
+  checkinLogs?: CheckinLog[]
 }
 
 interface MockJobState {
@@ -68,6 +79,11 @@ interface MockState {
   latencyMs: number
   pollIntervalMs: number
   loginSequence: LoginFlowStatus[]
+  settings: Settings
+  checkinLogs: CheckinLog[]
+  nextLogId: number
+  /** 最近的请求，供测试断言“只提交改动项”之类的行为。 */
+  requests: MockRequest[]
   seq: number
   startedAt: number
 }
@@ -75,6 +91,54 @@ interface MockState {
 const DEFAULT_POLL_INTERVAL_MS = 700
 const DEFAULT_LOGIN_SEQUENCE: LoginFlowStatus[] = ['pending', 'scanned', 'confirmed']
 const ACTIVE_FLOW_STATUSES: LoginFlowStatus[] = ['pending', 'scanned']
+
+/** 默认配置与契约示例一致：times 为 "HH:MM"，签到/保活开启，活跃默认关闭。 */
+export const DEFAULT_SETTINGS: Settings = {
+  scheduler: {
+    checkin: { enabled: true, times: ['09:00'] },
+    keepalive: { enabled: true, times: ['22:00'] },
+    active: { enabled: false, times: ['10:00'] },
+  },
+  credits: { cacheTtlSec: 60, staleSec: 300 },
+}
+
+const MAX_TIMES_PER_SCHEDULE = 6
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+
+interface LogSeed {
+  kind: CheckinKind
+  status: CheckinLogStatus
+  message: string
+}
+
+const LOG_SEEDS: LogSeed[] = [
+  { kind: 'checkin', status: 'ok', message: '签到成功 +5 积分' },
+  { kind: 'active', status: 'ok', message: '活跃任务完成' },
+  { kind: 'keepalive', status: 'ok', message: '保活检查通过' },
+  { kind: 'checkin', status: 'already', message: '今日已签到' },
+  { kind: 'travel', status: 'ok', message: '出行任务完成' },
+  { kind: 'keepalive', status: 'skipped', message: '未到调度时间' },
+  { kind: 'active', status: 'failed', message: '上游超时，稍后重试' },
+  { kind: 'checkin', status: 'ok', message: '签到成功 +5 积分' },
+]
+
+/** 生成跨账号、跨类型的样例日志；id 越大越新，默认 48 条。 */
+function defaultCheckinLogs(accounts: Account[], count = 48): CheckinLog[] {
+  if (accounts.length === 0) return []
+  const base = nowMs()
+  return Array.from({ length: count }, (_, index) => {
+    const seed = LOG_SEEDS[index % LOG_SEEDS.length]
+    return {
+      id: index + 1,
+      accountId: accounts[index % accounts.length].id,
+      kind: seed.kind,
+      status: seed.status,
+      message: seed.message,
+      // id 越大越新：index 0 是最早的一条，与真实后端 id 自增语义一致
+      createdAt: new Date(base - (count - index) * minutes(47)).toISOString(),
+    }
+  })
+}
 
 let enabledOverride: boolean | null = null
 let state = createState()
@@ -159,14 +223,23 @@ function defaultAccounts(): Account[] {
   ]
 }
 
-function createState(options: MockOptions = {}): MockState {
+function createState(options: MockOptions = {}): MockState {  const accounts = (options.accounts ?? defaultAccounts()).map((account) =>
+    structuredClone(account),
+  )
+  const logs = (options.checkinLogs ?? defaultCheckinLogs(accounts)).map((log) =>
+    structuredClone(log),
+  )
   return {
-    accounts: (options.accounts ?? defaultAccounts()).map((account) => structuredClone(account)),
+    accounts,
     jobs: new Map(),
     flows: new Map(),
     latencyMs: options.latencyMs ?? 120,
     pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
     loginSequence: options.loginSequence ?? [...DEFAULT_LOGIN_SEQUENCE],
+    settings: structuredClone(options.settings ?? DEFAULT_SETTINGS),
+    checkinLogs: logs,
+    nextLogId: logs.reduce((max, log) => Math.max(max, log.id), 0),
+    requests: [],
     seq: 0,
     startedAt: nowMs(),
   }
@@ -193,6 +266,21 @@ export function mockAccounts(): Account[] {
   return state.accounts.map((account) => structuredClone(account))
 }
 
+/** 当前 mock 设置，测试断言用。 */
+export function mockSettings(): Settings {
+  return structuredClone(state.settings)
+}
+
+/** 当前 mock 任务日志，测试断言用。 */
+export function mockCheckinLogs(): CheckinLog[] {
+  return state.checkinLogs.map((log) => structuredClone(log))
+}
+
+/** 最近 50 条请求；用于断言“只提交改动项”这类请求形状。 */
+export function mockRequests(): MockRequest[] {
+  return state.requests.map((request) => structuredClone(request))
+}
+
 function nextId(prefix: string): string {
   state.seq += 1
   return `${prefix}_${state.seq.toString().padStart(4, '0')}`
@@ -202,16 +290,19 @@ function findAccount(id: string): Account | undefined {
   return state.accounts.find((account) => account.id === id)
 }
 
-function createJob(accountIds: string[]): MockJobState {
+type MockJobType = 'credits.refresh' | 'checkin.run'
+
+function createJob(accountIds: string[], type: MockJobType = 'credits.refresh'): MockJobState {
   const total = accountIds.length
   const id = nextId('job_mock')
+  const emptyMessage = type === 'checkin.run' ? '没有需要签到的账号' : '没有需要刷新的账号'
   const job: Job = {
     id,
-    type: 'credits.refresh',
+    type,
     status: total === 0 ? 'done' : 'queued',
     progress: 0,
     total,
-    message: total === 0 ? '没有需要刷新的账号' : `已排队 ${total} 个账号`,
+    message: total === 0 ? emptyMessage : `已排队 ${total} 个账号`,
     result: {},
     error: null,
     createdAt: nowIso(),
@@ -220,6 +311,18 @@ function createJob(accountIds: string[]): MockJobState {
   const jobState: MockJobState = { job, accountIds, warmupTicks: total === 0 ? 0 : 1 }
   state.jobs.set(id, jobState)
   return jobState
+}
+
+function appendCheckinLog(accountId: string, kind: CheckinKind, status: CheckinLogStatus, message: string): void {
+  state.nextLogId += 1
+  state.checkinLogs.push({
+    id: state.nextLogId,
+    accountId,
+    kind,
+    status,
+    message,
+    createdAt: nowIso(),
+  })
 }
 
 function applyCreditRefresh(account: Account): void {
@@ -246,14 +349,23 @@ function applyCreditRefresh(account: Account): void {
   account.updatedAt = fetchedAt
 }
 
+function applyCheckin(account: Account): void {
+  const checkedAt = nowIso()
+  account.lastCheckinAt = checkedAt
+  account.updatedAt = checkedAt
+  appendCheckinLog(account.id, 'checkin', 'ok', '签到成功 +5 积分')
+}
+
 function advanceJob(jobState: MockJobState): void {
   const { job } = jobState
   if (isTerminalJobStatus(job.status)) return
+  const isCheckin = job.type === 'checkin.run'
+  const actionLabel = isCheckin ? '签到' : '刷新'
 
   if (jobState.warmupTicks > 0) {
     jobState.warmupTicks -= 1
     job.status = 'running'
-    job.message = `正在刷新 0/${job.total}`
+    job.message = `正在${actionLabel} 0/${job.total}`
     job.updatedAt = nowIso()
     return
   }
@@ -264,17 +376,19 @@ function advanceJob(jobState: MockJobState): void {
 
   if (progress >= job.total) {
     job.status = 'done'
-    job.message = '积分刷新完成'
-    job.result = { refreshed: job.total }
+    job.message = isCheckin ? '签到完成' : '积分刷新完成'
+    job.result = isCheckin ? { checkedIn: job.total } : { refreshed: job.total }
     for (const accountId of jobState.accountIds) {
       const account = findAccount(accountId)
-      if (account) applyCreditRefresh(account)
+      if (!account) continue
+      if (isCheckin) applyCheckin(account)
+      else applyCreditRefresh(account)
     }
     return
   }
 
   job.status = 'running'
-  job.message = `正在刷新 ${progress}/${job.total}`
+  job.message = `正在${actionLabel} ${progress}/${job.total}`
 }
 
 function activeFlowForVariant(variant: Variant): MockFlowState | undefined {
@@ -420,14 +534,169 @@ function handleRefreshOne(accountId: string): MockResult {
   for (const jobState of state.jobs.values()) {
     if (
       !isTerminalJobStatus(jobState.job.status) &&
+      jobState.job.type === 'credits.refresh' &&
       jobState.job.total === 1 &&
       jobState.accountIds[0] === accountId
     ) {
       return { status: 200, body: { jobId: jobState.job.id } satisfies JobAccepted }
     }
   }
-  const jobState = createJob([accountId])
+  const jobState = createJob([accountId], 'credits.refresh')
   return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+}
+
+function handleCheckinOne(accountId: string): MockResult {
+  const account = findAccount(accountId)
+  if (!account) {
+    return { status: 404, body: errorBody('account_not_found', '账号不存在') }
+  }
+  for (const jobState of state.jobs.values()) {
+    if (
+      !isTerminalJobStatus(jobState.job.status) &&
+      jobState.job.type === 'checkin.run' &&
+      jobState.job.total === 1 &&
+      jobState.accountIds[0] === accountId
+    ) {
+      return { status: 200, body: { jobId: jobState.job.id } satisfies JobAccepted }
+    }
+  }
+  const jobState = createJob([accountId], 'checkin.run')
+  return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+}
+
+function handleCheckinAll(): MockResult {
+  const accountIds = state.accounts.map((account) => account.id)
+  // 重复提交返回同一个进行中的 jobId（200 而不是新建 202）
+  for (const jobState of state.jobs.values()) {
+    if (isTerminalJobStatus(jobState.job.status) || jobState.job.type !== 'checkin.run') continue
+    if (
+      jobState.accountIds.length === accountIds.length &&
+      accountIds.every((accountId) => jobState.accountIds.includes(accountId))
+    ) {
+      return { status: 200, body: { jobId: jobState.job.id } satisfies JobAccepted }
+    }
+  }
+  const jobState = createJob(accountIds, 'checkin.run')
+  return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+}
+
+function handleGetSettings(): MockResult {
+  return { status: 200, body: structuredClone(state.settings) }
+}
+
+/** 只接受 {enabled?, times?}，times 为 "HH:MM" 且最多 6 个；返回规范化后的局部对象。 */
+function normalizeSchedule(raw: unknown): Partial<ScheduleTimes> | string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return '调度配置必须是对象'
+  const candidate = raw as { enabled?: unknown; times?: unknown }
+  const result: Partial<ScheduleTimes> = {}
+
+  if (candidate.enabled !== undefined) {
+    if (typeof candidate.enabled !== 'boolean') return 'enabled 必须是布尔值'
+    result.enabled = candidate.enabled
+  }
+
+  if (candidate.times !== undefined) {
+    if (!Array.isArray(candidate.times)) return 'times 必须是数组'
+    const times: string[] = []
+    for (const item of candidate.times) {
+      if (typeof item !== 'string' || !TIME_PATTERN.test(item)) {
+        return 'times 只能包含 HH:MM 格式的字符串'
+      }
+      times.push(item)
+    }
+    const unique = [...new Set(times)].sort((left, right) => left.localeCompare(right))
+    if (unique.length > MAX_TIMES_PER_SCHEDULE) return `times 最多 ${MAX_TIMES_PER_SCHEDULE} 个`
+    result.times = unique
+  }
+
+  if (Object.keys(result).length === 0) return '调度配置至少要包含 enabled 或 times'
+  return result
+}
+
+function validateSeconds(value: unknown, field: string): number | string {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 86_400) {
+    return `${field} 必须是 1-86400 的整数秒`
+  }
+  return value
+}
+
+function handlePutSettings(body: unknown): MockResult {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return { status: 422, body: errorBody('invalid_request', '请求体必须是对象') }
+  }
+  const patch = body as Record<string, unknown>
+  for (const key of Object.keys(patch)) {
+    if (key !== 'scheduler' && key !== 'credits') {
+      return { status: 422, body: errorBody('invalid_request', `未知字段 ${key}`) }
+    }
+  }
+
+  const next = structuredClone(state.settings)
+  const scheduleKinds: ScheduleKind[] = ['checkin', 'keepalive', 'active']
+
+  if (patch.scheduler !== undefined) {
+    if (typeof patch.scheduler !== 'object' || patch.scheduler === null) {
+      return { status: 422, body: errorBody('invalid_request', 'scheduler 必须是对象') }
+    }
+    const schedulerPatch = patch.scheduler as Record<string, unknown>
+    for (const key of Object.keys(schedulerPatch)) {
+      if (!scheduleKinds.includes(key as ScheduleKind)) {
+        return { status: 422, body: errorBody('invalid_request', `scheduler.${key} 未知`) }
+      }
+    }
+    for (const kind of scheduleKinds) {
+      const value = schedulerPatch[kind]
+      if (value === undefined) continue
+      const parsed = normalizeSchedule(value)
+      if (typeof parsed === 'string') {
+        return { status: 422, body: errorBody('invalid_request', `scheduler.${kind}.${parsed}`) }
+      }
+      next.scheduler[kind] = { ...next.scheduler[kind], ...parsed }
+    }
+  }
+
+  if (patch.credits !== undefined) {
+    if (typeof patch.credits !== 'object' || patch.credits === null) {
+      return { status: 422, body: errorBody('invalid_request', 'credits 必须是对象') }
+    }
+    const creditsPatch = patch.credits as Record<string, unknown>
+    for (const key of Object.keys(creditsPatch)) {
+      if (key !== 'cacheTtlSec' && key !== 'staleSec') {
+        return { status: 422, body: errorBody('invalid_request', `credits.${key} 未知`) }
+      }
+    }
+    if (creditsPatch.cacheTtlSec !== undefined) {
+      const value = validateSeconds(creditsPatch.cacheTtlSec, 'credits.cacheTtlSec')
+      if (typeof value === 'string') {
+        return { status: 422, body: errorBody('invalid_request', value) }
+      }
+      next.credits.cacheTtlSec = value
+    }
+    if (creditsPatch.staleSec !== undefined) {
+      const value = validateSeconds(creditsPatch.staleSec, 'credits.staleSec')
+      if (typeof value === 'string') {
+        return { status: 422, body: errorBody('invalid_request', value) }
+      }
+      next.credits.staleSec = value
+    }
+  }
+
+  state.settings = next
+  return { status: 200, body: structuredClone(next) }
+}
+
+function handleListCheckinLogs(search: URLSearchParams): MockResult {
+  const accountId = search.get('accountId') || undefined
+  const limitRaw = Number(search.get('limit') ?? 50)
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 500) : 50
+
+  let logs = [...state.checkinLogs].sort((left, right) => right.id - left.id)
+  if (accountId) logs = logs.filter((log) => log.accountId === accountId)
+
+  const body: CheckinLogsResponse = {
+    logs: logs.slice(0, limit).map((log) => structuredClone(log)),
+  }
+  return { status: 200, body }
 }
 
 function handleGetJob(jobId: string): MockResult {
@@ -475,8 +744,21 @@ function handleRequest(request: MockRequest): MockResult {
   }
 
   if (path === '/api/accounts/credits/refresh' && method === 'POST') {
-    const jobState = createJob(state.accounts.map((account) => account.id))
+    const jobState = createJob(state.accounts.map((account) => account.id), 'credits.refresh')
     return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+  }
+
+  if (path === '/api/accounts/checkin' && method === 'POST') {
+    return handleCheckinAll()
+  }
+
+  if (path === '/api/settings') {
+    if (method === 'GET') return handleGetSettings()
+    if (method === 'PUT') return handlePutSettings(request.body)
+  }
+
+  if (path === '/api/checkin/logs' && method === 'GET') {
+    return handleListCheckinLogs(url.searchParams)
   }
 
   if (path === '/api/jobs' && method === 'GET') {
@@ -507,6 +789,11 @@ function handleRequest(request: MockRequest): MockResult {
     return handleRefreshOne(decodeURIComponent(refreshMatch[1]))
   }
 
+  const checkinMatch = /^\/api\/accounts\/([^/]+)\/checkin$/.exec(path)
+  if (checkinMatch && method === 'POST') {
+    return handleCheckinOne(decodeURIComponent(checkinMatch[1]))
+  }
+
   const accountMatch = /^\/api\/accounts\/([^/]+)$/.exec(path)
   if (accountMatch) {
     const accountId = decodeURIComponent(accountMatch[1])
@@ -525,6 +812,8 @@ function handleRequest(request: MockRequest): MockResult {
 
 /** api.ts 的唯一出入口；命中 mock 时返回等价于 HTTP 响应的 status/body。 */
 export async function handleMockRequest(request: MockRequest): Promise<MockResult> {
+  state.requests.push({ method: request.method, path: request.path, body: structuredClone(request.body) })
+  if (state.requests.length > 50) state.requests.shift()
   if (state.latencyMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, state.latencyMs))
   }

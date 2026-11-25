@@ -1,0 +1,221 @@
+import { isMockEnabled, handleMockRequest } from './mock'
+import type {
+  Account,
+  AccountsSnapshot,
+  ApiErrorBody,
+  Health,
+  Job,
+  JobAccepted,
+  JobStatus,
+  JobsResponse,
+  LoginFlow,
+  LoginStartRequest,
+  LoginStartResponse,
+  Variant,
+} from './types'
+
+/**
+ * 类型化 API 客户端（契约 v1，docs/API_CONTRACT.md）。
+ *
+ * - 只走相对路径 `/api/*`，开发期由 vite proxy 转发到 127.0.0.1:7870，生产由主服务同源托管。
+ * - `VITE_MOCK=1` 时改由 lib/mock.ts 应答，签名与真实后端一致。
+ * - 错误统一转成 ApiError（status + code + message），UI 直接展示 message，不解析原始报文。
+ * - 永远不打印、不渲染任何凭据；页面上的账号信息只有 nickname / uidMasked。
+ */
+
+const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')
+const ADMIN_TOKEN_STORAGE_KEY = 'ofa.adminToken'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly details?: Record<string, unknown>
+
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+interface RequestOptions {
+  method?: HttpMethod
+  body?: unknown
+  signal?: AbortSignal
+}
+
+/** 管理端 token 只用于附加 Authorization 头，不参与渲染（OFA_ADMIN_TOKEN 场景，M3 出设置页）。 */
+export function getAdminToken(): string | null {
+  try {
+    const token = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY)
+    return token && token.length > 0 ? token : null
+  } catch {
+    return null
+  }
+}
+
+export function setAdminToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token)
+    else localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function isApiErrorBody(payload: unknown): payload is ApiErrorBody {
+  if (typeof payload !== 'object' || payload === null) return false
+  const candidate = (payload as { error?: unknown }).error
+  if (typeof candidate !== 'object' || candidate === null) return false
+  return typeof (candidate as { code?: unknown }).code === 'string'
+}
+
+function toApiError(status: number, payload: unknown): ApiError {
+  if (isApiErrorBody(payload)) {
+    const { code, message, details } = payload.error
+    return new ApiError(status, code, message || `请求失败（HTTP ${status}）`, details)
+  }
+  return new ApiError(status, 'http_error', `请求失败（HTTP ${status}）`)
+}
+
+async function readJsonResponse(response: Response): Promise<unknown> {
+  if (response.status === 204) return null
+  const text = await response.text()
+  if (text.length === 0) return null
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  }
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = options.method ?? 'GET'
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  const token = getAdminToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  let status: number
+  let payload: unknown
+
+  if (isMockEnabled()) {
+    const result = await handleMockRequest({ method, path, body: options.body })
+    status = result.status
+    payload = result.body
+  } else {
+    let response: Response
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        method,
+        headers,
+        signal: options.signal,
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new ApiError(0, 'network_error', '无法连接本机服务（127.0.0.1:7870）')
+    }
+    status = response.status
+    payload = await readJsonResponse(response)
+  }
+
+  if (status >= 400) throw toApiError(status, payload)
+  return payload as T
+}
+
+function toQueryString(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === '') continue
+    search.set(key, String(value))
+  }
+  const query = search.toString()
+  return query.length > 0 ? `?${query}` : ''
+}
+
+function accountPath(id: string): string {
+  return `/api/accounts/${encodeURIComponent(id)}`
+}
+
+export const api = {
+  /** GET /api/health —— 只读，顶栏服务状态用。 */
+  health(signal?: AbortSignal): Promise<Health> {
+    return request<Health>('/api/health', { signal })
+  },
+
+  /** GET /api/accounts —— 只读快照，不触发上游请求。 */
+  listAccounts(signal?: AbortSignal): Promise<AccountsSnapshot> {
+    return request<AccountsSnapshot>('/api/accounts', { signal })
+  },
+
+  /** GET /api/accounts/{id} */
+  getAccount(id: string, signal?: AbortSignal): Promise<Account> {
+    return request<Account>(accountPath(id), { signal })
+  },
+
+  /** DELETE /api/accounts/{id} */
+  async deleteAccount(id: string): Promise<void> {
+    await request<null>(accountPath(id), { method: 'DELETE' })
+  },
+
+  /** POST /api/auth/login/start —— 同一 variant 已存在活跃 flow 时后端返回既有 flow。 */
+  startLogin(variant: Variant, signal?: AbortSignal): Promise<LoginStartResponse> {
+    const body: LoginStartRequest = { variant }
+    return request<LoginStartResponse>('/api/auth/login/start', {
+      method: 'POST',
+      body,
+      signal,
+    })
+  },
+
+  /** GET /api/auth/login/{flowId} */
+  getLoginFlow(flowId: string, signal?: AbortSignal): Promise<LoginFlow> {
+    return request<LoginFlow>(`/api/auth/login/${encodeURIComponent(flowId)}`, { signal })
+  },
+
+  /** POST /api/auth/login/{flowId}/cancel —— 已 confirmed 时 409，调用方按“无需处理”对待。 */
+  async cancelLogin(flowId: string): Promise<void> {
+    await request<null>(`/api/auth/login/${encodeURIComponent(flowId)}/cancel`, {
+      method: 'POST',
+    })
+  },
+
+  /** POST /api/accounts/{id}/credits/refresh —— 202 + jobId，进度靠轮询 job。 */
+  refreshAccountCredits(id: string, signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>(`${accountPath(id)}/credits/refresh`, {
+      method: 'POST',
+      signal,
+    })
+  },
+
+  /** POST /api/accounts/credits/refresh —— 刷新全部，job.total 为账号数。 */
+  refreshAllCredits(signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/accounts/credits/refresh', { method: 'POST', signal })
+  },
+
+  /** GET /api/jobs/{id} */
+  getJob(id: string, signal?: AbortSignal): Promise<Job> {
+    return request<Job>(`/api/jobs/${encodeURIComponent(id)}`, { signal })
+  },
+
+  /** GET /api/jobs?status=&limit= */
+  listJobs(
+    params: { status?: JobStatus; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<JobsResponse> {
+    const query = toQueryString({ status: params.status, limit: params.limit })
+    return request<JobsResponse>(`/api/jobs${query}`, { signal })
+  },
+}
+
+/** UI 展示用错误文案；永不包含 token 或原始报文。 */
+export function describeError(error: unknown): string {
+  if (error instanceof ApiError) return error.message
+  if (error instanceof Error) return error.message
+  return '未知错误'
+}

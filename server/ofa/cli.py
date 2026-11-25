@@ -423,6 +423,195 @@ def cmd_settings_set(args: argparse.Namespace, settings: Settings, as_json: bool
     return EXIT_OK
 
 
+def cmd_clients(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.get('/api/clients')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    clients = payload.get('clients') or []
+    print(f"sidecar={payload.get('sidecar', 'down')}  探测时间 {payload.get('probedAt') or '-'}")
+    if not clients:
+        print('没有客户端探测结果。')
+        return EXIT_OK
+    print(f"{'目标':<12} {'已安装':<6} {'运行中':<6} {'版本':<12} {'可切号':<6} 账号")
+    for item in clients:
+        print(
+            f"{str(item.get('target', '-')):<12} "
+            f"{('是' if item.get('installed') else '否'):<6} "
+            f"{('是' if item.get('running') else '否'):<6} "
+            f"{str(item.get('version') or '-'):<12} "
+            f"{('是' if item.get('supported') else '否'):<6} "
+            f"{item.get('accountId') or '-'}"
+        )
+    return EXIT_OK
+
+
+def _switch_result_lines(result: dict[str, Any]) -> tuple[list[str], bool]:
+    """把 job.result（含 sidecar 原始任务）压成人类可读行 + 是否全部成功。"""
+    sidecar = result.get('sidecar') if isinstance(result.get('sidecar'), dict) else {}
+    inner = sidecar.get('result') if isinstance(sidecar.get('result'), dict) else {}
+    lines: list[str] = []
+    ok = inner.get('ok')
+    results = inner.get('results')
+    if isinstance(results, list) and results:
+        done = inner.get('doneCount')
+        total = inner.get('totalCount')
+        lines.append(f"五端结果：{done}/{total} 成功")
+        all_done = True
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get('status') or '-')
+            if status != 'done':
+                all_done = False
+            detail = ''
+            error = item.get('error')
+            if isinstance(error, dict):
+                detail = f"（{error.get('code')}：{error.get('message')}）"
+            lines.append(f"  {item.get('target', '-'):<10} {status}{detail}")
+        return lines, bool(ok) and all_done
+    if inner:
+        parts = [f"目标={inner.get('target') or result.get('target')}", f"ok={inner.get('ok')}"]
+        for key in ('nickname', 'uidMasked', 'restart', 'clientClosed', 'restartRequired'):
+            if key in inner:
+                parts.append(f'{key}={inner.get(key)}')
+        lines.append('  '.join(parts))
+        return lines, ok is not False
+    return [f"sidecar 任务：{sidecar.get('status') or '-'}"], sidecar.get('status') == 'done'
+
+
+def cmd_switch(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    body = {
+        'target': args.target,
+        'accountId': args.account_id,
+        'options': {'copySessions': bool(args.copy_sessions), 'restart': not args.no_restart},
+    }
+    with ApiClient(settings) as api:
+        accepted = api.post('/api/switch', body)
+        job_id = accepted.get('jobId', '')
+        if not as_json:
+            print(f'切号任务：{job_id}（等待完成…）')
+        job = _wait_job(api, job_id, timeout=660.0)
+
+    if as_json:
+        _print_json({'job': job})
+    if job.get('status') == 'error':
+        error = job.get('error') or {}
+        print(f"切号失败：{error.get('message') or job.get('message')}", file=sys.stderr)
+        return EXIT_ERROR
+    lines, ok = _switch_result_lines(job.get('result') or {})
+    if not as_json:
+        for line in lines:
+            print(line)
+    if job.get('status') != 'done':
+        print(f"任务状态：{job.get('status')}", file=sys.stderr)
+        return EXIT_ERROR
+    if not ok:
+        print('部分客户端切换失败（详见上面的结果）', file=sys.stderr)
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
+def _ms_to_iso(value: Any) -> str:
+    """epoch 毫秒 → 本地 ISO（sidecar 的 updatedAt 是毫秒）。"""
+    from .ids import iso_from_epoch
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return iso_from_epoch(float(value) / 1000.0)
+    return '-'
+
+
+def cmd_sessions_list(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    query = [f'client={args.client}', f'accountId={args.account}']
+    if args.roots:
+        query.append(f'roots={args.roots}')
+    with ApiClient(settings) as api:
+        payload = api.get(f'/api/sessions?{"&".join(query)}')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    sessions = payload.get('sessions') or []
+    source = payload.get('source') or {}
+    print(
+        f"client={source.get('client') or args.client}  account={source.get('accountId') or args.account}  "
+        f"uid={source.get('uid') or '-'}  variant={source.get('variant') or '-'}  "
+        f"共 {len(sessions)} 个会话"
+    )
+    skipped = payload.get('skipped')
+    if skipped:
+        print(f'（有 {skipped} 个工作区索引损坏，已跳过）', file=sys.stderr)
+    if not sessions:
+        print('没有会话。')
+        return EXIT_OK
+    print(f"{'会话 ID':<40} {'标题':<28} {'消息数':<6} {'字节':<10} 更新时间")
+    for item in sessions:
+        if not isinstance(item, dict):
+            continue
+        print(
+            f"{str(item.get('id') or '-'):<40} {str(item.get('title') or '-'):<28} "
+            f"{str(item.get('messageCount', '-')):<6} {str(item.get('bytes', '-')):<10} "
+            f"{_ms_to_iso(item.get('updatedAt'))}"
+        )
+    return EXIT_OK
+
+
+def cmd_sessions_copy(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    session_ids = [part.strip() for part in (args.sessions or '').split(',') if part.strip()]
+    if not session_ids:
+        print('错误：--sessions 不能为空', file=sys.stderr)
+        return EXIT_ERROR
+    body: dict[str, Any] = {
+        'fromAccountId': args.from_account,
+        'toAccountId': args.to_account,
+        'client': args.client,
+        'sessionIds': session_ids,
+        'options': {'restart': not args.no_restart},
+    }
+    if args.roots:
+        body['roots'] = [
+            part.strip() for part in args.roots.replace(';', ',').split(',') if part.strip()
+        ]
+    with ApiClient(settings) as api:
+        accepted = api.post('/api/sessions/copy', body)
+        job_id = accepted.get('jobId', '')
+        if not as_json:
+            print(f'会话复制任务：{job_id}（等待完成…）')
+        job = _wait_job(api, job_id, timeout=600.0)
+
+    if as_json:
+        _print_json({'job': job})
+    if job.get('status') == 'error':
+        error = job.get('error') or {}
+        print(f"复制失败：{error.get('message') or job.get('message')}", file=sys.stderr)
+        return EXIT_ERROR
+    result = job.get('result') if isinstance(job.get('result'), dict) else {}
+    sidecar = result.get('sidecar') if isinstance(result.get('sidecar'), dict) else {}
+    inner = sidecar.get('result') if isinstance(sidecar.get('result'), dict) else {}
+    copies = inner.get('copies') or []
+    if not as_json:
+        print(f"复制完成：成功 {inner.get('copiedCount', 0)}，失败 {inner.get('errorCount', 0)}")
+        for item in copies:
+            if not isinstance(item, dict):
+                continue
+            detail = ''
+            error = item.get('error')
+            if isinstance(error, dict):
+                detail = f"（{error.get('code')}：{error.get('message')}）"
+            print(
+                f"  {item.get('sourceId', '-')} -> {item.get('newId') or '-'}  "
+                f"{item.get('status', '-')}{detail}"
+            )
+        suggestion = result.get('linkSuggestion')
+        if suggestion:
+            print(f"关联建议：{json.dumps(suggestion, ensure_ascii=False)}")
+    error_count = int(inner.get('errorCount') or 0)
+    if error_count:
+        print(f'部分失败：{error_count} 个会话复制失败', file=sys.stderr)
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
 def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     import uvicorn
 
@@ -484,6 +673,28 @@ def build_parser() -> argparse.ArgumentParser:
     settings_set.add_argument('key', help='形如 scheduler.checkin.enabled')
     settings_set.add_argument('value', help='新值（布尔/整数/逗号分隔列表）')
 
+    sub.add_parser('clients', help='五端客户端探测')
+
+    switch = sub.add_parser('switch', help='切换账号到客户端')
+    switch.add_argument('target', choices=('workbuddy', 'ide', 'cli', 'vscode', 'jetbrains', 'all'))
+    switch.add_argument('account_id', help='账号 id（acc_...）')
+    switch.add_argument('--copy-sessions', action='store_true', help='同时请求复制会话')
+    switch.add_argument('--no-restart', action='store_true', help='不重启客户端')
+
+    sessions = sub.add_parser('sessions', help='会话枚举 / 复制（经 sidecar）')
+    sessions_sub = sessions.add_subparsers(dest='sessions_command', required=True)
+    sessions_list = sessions_sub.add_parser('list', help='列出会话')
+    sessions_list.add_argument('--client', required=True, choices=('workbuddy', 'ide'), help='客户端 target')
+    sessions_list.add_argument('--account', required=True, help='账号 id（uid/variant 由凭据解析）')
+    sessions_list.add_argument('--roots', default=None, help='数据根覆盖（分号/逗号分隔，沙箱用）')
+    sessions_copy = sessions_sub.add_parser('copy', help='复制会话到另一个账号')
+    sessions_copy.add_argument('--from', dest='from_account', required=True, help='源账号 id')
+    sessions_copy.add_argument('--to', dest='to_account', required=True, help='目标账号 id')
+    sessions_copy.add_argument('--client', required=True, choices=('workbuddy', 'ide'), help='客户端 target')
+    sessions_copy.add_argument('--sessions', required=True, help='会话 id，逗号分隔（不可为空）')
+    sessions_copy.add_argument('--no-restart', action='store_true', help='复制后不重启客户端')
+    sessions_copy.add_argument('--roots', default=None, help='数据根覆盖（分号/逗号分隔，沙箱用）')
+
     serve = sub.add_parser('serve', help='启动本地服务')
     serve.add_argument('--host', default=None, help='监听地址（默认 127.0.0.1）')
     serve.add_argument('--port', type=int, default=None, help='监听端口（默认 7870）')
@@ -501,6 +712,10 @@ _HANDLERS = {
     ('tasks', 'list'): cmd_tasks_list,
     ('settings', 'get'): cmd_settings_get,
     ('settings', 'set'): cmd_settings_set,
+    ('clients', None): cmd_clients,
+    ('switch', None): cmd_switch,
+    ('sessions', 'list'): cmd_sessions_list,
+    ('sessions', 'copy'): cmd_sessions_copy,
     ('serve', None): cmd_serve,
 }
 
@@ -519,6 +734,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         getattr(args, 'accounts_command', None)
         or getattr(args, 'tasks_command', None)
         or getattr(args, 'settings_command', None)
+        or getattr(args, 'sessions_command', None)
     )
     key = (getattr(args, 'command', None), sub_command)
     handler = _HANDLERS.get(key)

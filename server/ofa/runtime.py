@@ -18,6 +18,8 @@ from .jobs import JobService
 from .locks import AccountLocks
 from .scheduler import Scheduler
 from .settings_store import SettingsStore
+from .sidecar.client import SidecarClient
+from .sidecar.supervisor import SidecarSupervisor
 from .tasks import TaskService
 from .tencent.auth import AuthClient
 from .tencent.checkin import CheckinClient
@@ -41,6 +43,8 @@ class Runtime:
     scheduler: Scheduler
     locks: AccountLocks
     gateway: GatewayService
+    sidecar: SidecarClient
+    sidecar_supervisor: SidecarSupervisor
     started_at: float = field(default_factory=time.monotonic)
 
     @classmethod
@@ -73,6 +77,8 @@ class Runtime:
         tasks = TaskService(jobs, store, checkin, refresher, locks)
         scheduler = Scheduler(tasks, settings_store, jobs)
         gateway = GatewayService.create(settings, db, store)
+        sidecar = SidecarClient(settings)
+        sidecar_supervisor = SidecarSupervisor(settings, sidecar)
         return cls(
             settings=settings,
             db=db,
@@ -88,22 +94,33 @@ class Runtime:
             scheduler=scheduler,
             locks=locks,
             gateway=gateway,
+            sidecar=sidecar,
+            sidecar_supervisor=sidecar_supervisor,
         )
 
     def uptime_sec(self) -> int:
         return int(max(0.0, time.monotonic() - self.started_at))
 
+    def sidecar_status(self) -> str:
+        """契约 `Health.sidecar`：只有 down / ready 两态。"""
+        return self.sidecar_supervisor.status
+
     async def start(self) -> None:
-        """启动后台调度器（仅服务进程需要；测试可自行决定是否调用）。"""
+        """启动后台调度器与 sidecar（仅服务进程需要；测试可自行决定是否调用）。"""
         await self.scheduler.start()
+        await self.sidecar_supervisor.start()
 
     async def aclose(self) -> None:
-        """关闭顺序：调度器 → 任务 → 网关上游 → 登录上游 → DB。退出期异常不向外抛。"""
+        """关闭顺序：调度器 → sidecar → 任务 → 网关上游 → 登录上游 → DB。退出期异常不向外抛。"""
         import contextlib
 
         with contextlib.suppress(Exception):
             await self.scheduler.stop()
         self.scheduler.close()
+        with contextlib.suppress(Exception):
+            await self.sidecar_supervisor.stop()
+        with contextlib.suppress(Exception):
+            await self.sidecar.aclose()
         with contextlib.suppress(Exception):
             await self.jobs.shutdown()
         with contextlib.suppress(Exception):

@@ -2,6 +2,19 @@ import { isTerminalFlowStatus, isTerminalJobStatus } from './format'
 import { MOCK_QR_PNG_DATA_URL } from './mock-qr'
 import { createGatewayMockState, handleGatewayMock, type GatewayMockState } from './mock-gateway'
 import { handlePlaygroundMock, type PlaygroundMockOptions } from './mock-playground'
+import { createLinksMockState, handleLinksMock, type LinksMockOptions, type LinksMockState } from './mock-links'
+import { createRotateMockState, markRotateDone, rotateStatusPayload, type RotateMockState } from './mock-rotate'
+import {
+  createTokenStatsMockState,
+  markTokenStatsScanDone,
+  tokenStatsDailyPayload,
+  tokenStatsOverviewPayload,
+  tokenStatsProjectsPayload,
+  tokenStatsSessionsPayload,
+  tokenStatsStatusPayload,
+  type TokenStatsMockOptions,
+  type TokenStatsMockState,
+} from './mock-tokenstats'
 import type {
   Account,
   AccountsSnapshot,
@@ -87,6 +100,10 @@ export interface MockOptions {
   gatewayModels?: ModelItem[]
   /** 测试台的流式行为（分片数、usage/credit 缺失、错误帧）。 */
   playground?: PlaygroundMockOptions
+  /** 本机 token 统计（空数据/扫描中）。 */
+  tokenStats?: TokenStatsMockOptions
+  /** 会话关联数据；forceConflict 强制每个副本都冲突。 */
+  sessionLinks?: LinksMockOptions
 }
 
 interface MockJobState {
@@ -120,10 +137,13 @@ interface MockState {
   clients: ClientProbe[]
   sidecarDown: boolean
   sessions: Map<string, SessionSummary[]>
-  sessionCounts: { workbuddy: number; ide: number }
+  sessionCounts: { workbuddy: number; ide: number; vscode: number }
   sessionIds: Partial<Record<SessionsClient, string[]>>
   gateway: GatewayMockState
   playground: PlaygroundMockOptions
+  tokenStats: TokenStatsMockState
+  links: LinksMockState
+  rotate: RotateMockState
   checkinLogs: CheckinLog[]
   nextLogId: number
   /** 最近的请求，供测试断言“只提交改动项”之类的行为。 */
@@ -144,6 +164,7 @@ export const DEFAULT_SETTINGS: Settings = {
     active: { enabled: false, times: ['10:00'] },
   },
   credits: { cacheTtlSec: 60, staleSec: 300 },
+  autoRotate: { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli' },
 }
 
 /** 五端默认探测结果：CLI 仅国内版可用，jetbrains/vscode 标记为支持但未安装。 */
@@ -227,8 +248,8 @@ function days(value: number): number {
   return value * 86_400_000
 }
 
-function errorBody(code: string, message: string): ApiErrorBody {
-  return { error: { code, message } }
+function errorBody(code: string, message: string, details?: Record<string, unknown>): ApiErrorBody {
+  return { error: { code, message, ...(details ? { details } : {}) } }
 }
 
 function defaultAccounts(): Account[] {
@@ -307,6 +328,7 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     sessionCounts: {
       workbuddy: options.sessionCounts?.workbuddy ?? 12,
       ide: options.sessionCounts?.ide ?? 6,
+      vscode: options.sessionCounts?.vscode ?? 4,
     },
     sessionIds: structuredClone(options.sessionIds ?? {}),
     gateway: createGatewayMockState({
@@ -318,6 +340,9 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
       modelsProbeFails: options.gatewayModelsProbeFails,
     }),
     playground: options.playground ?? {},
+    tokenStats: createTokenStatsMockState(options.tokenStats),
+    links: createLinksMockState(options.sessionLinks),
+    rotate: createRotateMockState(),
     checkinLogs: logs,
     nextLogId: logs.reduce((max, log) => Math.max(max, log.id), 0),
     requests: [],
@@ -371,7 +396,13 @@ function findAccount(id: string): Account | undefined {
   return state.accounts.find((account) => account.id === id)
 }
 
-type MockJobType = 'credits.refresh' | 'checkin.run' | 'switch.run' | 'session.copy'
+type MockJobType =
+  | 'credits.refresh'
+  | 'checkin.run'
+  | 'switch.run'
+  | 'session.copy'
+  | 'tokenstats.scan'
+  | 'rotate.run'
 
 function createJob(
   accountIds: string[],
@@ -448,6 +479,8 @@ const JOB_LABELS: Record<MockJobType, { running: string; done: string }> = {
   'checkin.run': { running: '签到', done: '签到完成' },
   'switch.run': { running: '切换', done: '切号完成' },
   'session.copy': { running: '复制会话', done: '会话复制完成' },
+  'tokenstats.scan': { running: '扫描', done: '扫描完成' },
+  'rotate.run': { running: '轮换', done: '轮换完成' },
 }
 
 function buildCopyCopies(sessionIds: string[]): Array<Record<string, unknown>> {
@@ -482,6 +515,18 @@ function finishJob(jobState: MockJobState): void {
       if (isCheckin) applyCheckin(account)
       else applyCreditRefresh(account)
     }
+    return
+  }
+
+  if (job.type === 'tokenstats.scan') {
+    markTokenStatsScanDone(state.tokenStats)
+    job.result = { ok: true, files: Number(state.tokenStats.lastScan?.['files'] ?? 0), scanning: false }
+    return
+  }
+
+  if (job.type === 'rotate.run') {
+    markRotateDone(state.rotate)
+    job.result = state.rotate.lastResult ?? { ok: true }
     return
   }
 
@@ -539,7 +584,12 @@ function advanceJob(jobState: MockJobState): void {
   if (isTerminalJobStatus(job.status)) return
   const labels = JOB_LABELS[job.type as MockJobType] ?? { running: '处理', done: '完成' }
   // 积分/签到按账号计数；切号与会话复制是百分比任务，每轮推进 34%
-  const step = job.type === 'switch.run' || job.type === 'session.copy' ? 34 : 1
+  const percentTask =
+    job.type === 'switch.run' ||
+    job.type === 'session.copy' ||
+    job.type === 'rotate.run' ||
+    job.type === 'tokenstats.scan'
+  const step = percentTask ? 34 : 1
 
   if (jobState.warmupTicks > 0) {
     jobState.warmupTicks -= 1
@@ -804,7 +854,7 @@ function handlePutSettings(body: unknown): MockResult {
   }
   const patch = body as Record<string, unknown>
   for (const key of Object.keys(patch)) {
-    if (key !== 'scheduler' && key !== 'credits') {
+    if (key !== 'scheduler' && key !== 'credits' && key !== 'autoRotate') {
       return { status: 422, body: errorBody('invalid_request', `未知字段 ${key}`) }
     }
   }
@@ -859,6 +909,44 @@ function handlePutSettings(body: unknown): MockResult {
     }
   }
 
+  if (patch.autoRotate !== undefined) {
+    if (typeof patch.autoRotate !== 'object' || patch.autoRotate === null) {
+      return { status: 422, body: errorBody('invalid_request', 'autoRotate 必须是对象', { field: 'autoRotate' }) }
+    }
+    const raw = patch.autoRotate as Record<string, unknown>
+    for (const key of Object.keys(raw)) {
+      if (!['enabled', 'strategy', 'intervalMinutes', 'target'].includes(key)) {
+        return { status: 422, body: errorBody('invalid_request', `autoRotate 含未知字段：${key}`, { field: `autoRotate.${key}` }) }
+      }
+    }
+    const rotate = {
+      ...(next.autoRotate ?? { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli' }),
+    }
+    if (raw.enabled !== undefined) {
+      if (typeof raw.enabled !== 'boolean') {
+        return { status: 422, body: errorBody('invalid_request', 'autoRotate.enabled 必须是布尔值', { field: 'autoRotate.enabled' }) }
+      }
+      rotate.enabled = raw.enabled
+    }
+    if (raw.strategy !== undefined) {
+      if (raw.strategy !== 'soonest' && raw.strategy !== 'richest') {
+        return { status: 422, body: errorBody('invalid_request', 'autoRotate.strategy 只能是 soonest/richest', { field: 'autoRotate.strategy' }) }
+      }
+      rotate.strategy = raw.strategy
+    }
+    if (raw.intervalMinutes !== undefined) {
+      const value = raw.intervalMinutes
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 5 || value > 1440) {
+        return { status: 422, body: errorBody('invalid_request', 'autoRotate.intervalMinutes 必须在 5..1440 之间', { field: 'autoRotate.intervalMinutes' }) }
+      }
+      rotate.intervalMinutes = value
+    }
+    if (raw.target !== undefined && raw.target !== 'cli') {
+      return { status: 422, body: errorBody('invalid_request', 'autoRotate.target 目前只支持 cli', { field: 'autoRotate.target' }) }
+    }
+    next.autoRotate = rotate as Settings['autoRotate']
+  }
+
   state.settings = next
   return { status: 200, body: structuredClone(next) }
 }
@@ -899,7 +987,7 @@ function handleListJobs(search: URLSearchParams): MockResult {
 }
 
 const SWITCH_TARGETS = ['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains', 'all']
-const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide']
+const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide', 'vscode']
 
 function sidecarGuard(): MockResult | null {
   if (!state.sidecarDown) return null
@@ -1041,6 +1129,44 @@ function handleCopySessions(body: unknown): MockResult {
   return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
 }
 
+function handleTokenStats(
+  stateRef: MockState,
+  path: string,
+  url: URL,
+  method: string,
+): MockResult {
+  const stats = stateRef.tokenStats
+  if (path === '/api/token-stats/status' && method === 'GET') {
+    return { status: 200, body: tokenStatsStatusPayload(stats) }
+  }
+  if (path === '/api/token-stats/overview' && method === 'GET') {
+    return { status: 200, body: tokenStatsOverviewPayload(stats, Number(url.searchParams.get('days') ?? 30) || 30) }
+  }
+  if (path === '/api/token-stats/daily' && method === 'GET') {
+    return { status: 200, body: tokenStatsDailyPayload(stats, Number(url.searchParams.get('days') ?? 30) || 30) }
+  }
+  if (path === '/api/token-stats/sessions' && method === 'GET') {
+    return { status: 200, body: tokenStatsSessionsPayload(stats, Number(url.searchParams.get('limit') ?? 50) || 50) }
+  }
+  if (path === '/api/token-stats/projects' && method === 'GET') {
+    return { status: 200, body: tokenStatsProjectsPayload(stats, Number(url.searchParams.get('limit') ?? 20) || 20) }
+  }
+  if (path === '/api/token-stats/refresh' && method === 'POST') {
+    if (stats.scanning) {
+      return { status: 409, body: errorBody('scan_in_progress', '正在扫描，请等待完成') }
+    }
+    for (const jobState of stateRef.jobs.values()) {
+      if (!isTerminalJobStatus(jobState.job.status) && jobState.job.type === 'tokenstats.scan') {
+        return { status: 200, body: { jobId: jobState.job.id } satisfies JobAccepted }
+      }
+    }
+    stats.scanning = true
+    const jobState = createJob([], 'tokenstats.scan', undefined, '扫描本地会话', 100)
+    return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+  }
+  return { status: 404, body: errorBody('not_found', '未知 token-stats 路径') }
+}
+
 function handleRequest(request: MockRequest): MockResult {
   const url = new URL(request.path, 'http://mock.local')
   const path = url.pathname
@@ -1151,6 +1277,32 @@ function handleRequest(request: MockRequest): MockResult {
     if (method === 'DELETE') {
       return handleDeleteAccount(accountId)
     }
+  }
+
+  if (path.startsWith('/api/token-stats/')) {
+    return handleTokenStats(state, path, url, method)
+  }
+
+  if (path === '/api/session-links' || path.startsWith('/api/session-links/')) {
+    if (state.sidecarDown) {
+      return { status: 503, body: errorBody('sidecar_unavailable', 'sidecar 未运行（mock 模拟）') }
+    }
+    const linkResult = handleLinksMock(state.links, request)
+    if (linkResult) return linkResult
+  }
+
+  if (path === '/api/rotate/status' && method === 'GET') {
+    return { status: 200, body: rotateStatusPayload(state.rotate, state.settings.autoRotate) }
+  }
+
+  if (path === '/api/rotate/run-now' && method === 'POST') {
+    for (const jobState of state.jobs.values()) {
+      if (!isTerminalJobStatus(jobState.job.status) && jobState.job.type === 'rotate.run') {
+        return { status: 200, body: { jobId: jobState.job.id } satisfies JobAccepted }
+      }
+    }
+    const jobState = createJob([], 'rotate.run', undefined, '轮换中', 100)
+    return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
   }
 
   const gatewayResult = handleGatewayMock(state.gateway, request)

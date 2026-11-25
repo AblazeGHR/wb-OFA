@@ -5,6 +5,7 @@ import { __resetThemeStore } from '../lib/theme'
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   __resetThemeStore()
 })
 

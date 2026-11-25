@@ -148,16 +148,29 @@ export interface CreditsSettings {
   staleSec: number
 }
 
+export type RotateStrategy = 'soonest' | 'richest'
+
+/** 自动轮换（目前只作用于 CodeBuddy CLI）。 */
+export interface AutoRotateSettings {
+  enabled: boolean
+  strategy: RotateStrategy
+  /** 5..1440 分钟。 */
+  intervalMinutes: number
+  target?: 'cli'
+}
+
 /** GET /api/settings —— 顶层对象，不再包一层 settings。 */
 export interface Settings {
   scheduler: SchedulerSettings
   credits: CreditsSettings
+  autoRotate?: AutoRotateSettings
 }
 
 /** PUT /api/settings 允许只传要改的段/字段。 */
 export type SettingsPatch = {
   scheduler?: Partial<Record<ScheduleKind, Partial<ScheduleTimes>>>
   credits?: Partial<CreditsSettings>
+  autoRotate?: Partial<AutoRotateSettings>
 }
 
 /** 任务日志类型；travel 来自 DB schema 的 checkin_logs.kind。 */
@@ -218,7 +231,7 @@ export interface SwitchRequest {
 }
 
 /** 会话接口当前支持的两端（主服务 model 限定 workbuddy / ide）。 */
-export type SessionsClient = 'workbuddy' | 'ide'
+export type SessionsClient = 'workbuddy' | 'ide' | 'vscode'
 
 export interface SessionSummary {
   id: string
@@ -553,4 +566,198 @@ export interface ChatUsage {
 /** 协议原生错误体（/v1 与 playground 共用）。 */
 export interface NativeErrorBody {
   error: { message: string; type?: string | null; code?: string | null; param?: unknown }
+}
+
+/* ── 本机 Token 统计（契约 §4.5）────────────────────────── */
+
+export interface TokenCounts {
+  total: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  uncachedInput: number
+  records: number
+  /** 0..1；input 为 0 时后端给 null。 */
+  cacheHitRate: number | null
+}
+
+export interface TokenSourceRow extends TokenCounts {
+  key: string
+  kind?: string
+  files: number
+  parseErrors: number
+  supported: boolean
+  reason: string
+}
+
+export interface TokenTopRow extends TokenCounts {
+  key: string
+}
+
+export interface TokenProjectRow extends TokenCounts {
+  name: string
+  sessions: number
+}
+
+export interface TokenScanInfo {
+  files: number
+  parseErrors: number
+}
+
+/** GET /api/token-stats/overview */
+export interface TokenOverviewResponse {
+  generatedAt: string
+  rangeDays: number
+  from: string
+  to: string
+  totals: TokenCounts
+  sources: TokenSourceRow[]
+  models: TokenTopRow[]
+  projects: TokenTopRow[]
+  scan: TokenScanInfo
+}
+
+export interface TokenDailyRow extends TokenCounts {
+  date: string
+  bySource: Record<string, TokenCounts>
+  byModel: Record<string, TokenCounts>
+}
+
+/** GET /api/token-stats/daily */
+export interface TokenDailyResponse {
+  generatedAt: string
+  rangeDays: number
+  from: string
+  to: string
+  days: TokenDailyRow[]
+}
+
+export interface TokenSessionRow extends TokenCounts {
+  sessionId: string
+  source: string
+  project: string
+  lastUsedAt: string | null
+  lastTs: number | null
+}
+
+/** GET /api/token-stats/sessions */
+export interface TokenSessionsResponse {
+  generatedAt: string
+  total: number
+  sessions: TokenSessionRow[]
+}
+
+/** GET /api/token-stats/projects */
+export interface TokenProjectsResponse {
+  generatedAt: string
+  total: number
+  projects: TokenProjectRow[]
+}
+
+export interface TokenSourceStatus {
+  key: string
+  kind?: string
+  supported: boolean
+  reason: string
+  files: number
+  records: number
+}
+
+export interface TokenScanReport {
+  startedAt: string
+  durationMs: number
+  files: number
+  changed: number
+  unchanged: number
+  removed: number
+  duplicates: number
+  deduped: number
+  parseErrors: number
+  cacheBytes: number
+  cacheRebuilt: boolean
+}
+
+/** GET /api/token-stats/status */
+export interface TokenStatsStatus {
+  ready: boolean
+  loaded?: boolean
+  scanning: boolean
+  cacheRebuilt?: boolean
+  cache: {
+    file?: string
+    exists: boolean
+    sizeBytes: number
+    ageSec: number | null
+    version?: number
+  }
+  lastScan: TokenScanReport | null
+  lastError?: string | null
+  sources: TokenSourceStatus[]
+  totals?: TokenCounts
+  files?: number
+  generatedAt?: string | null
+  checkedAt?: string
+}
+
+/* ── 会话关联（M2）──────────────────────────────────── */
+
+export type LinkClient = 'workbuddy' | 'ide' | 'vscode'
+
+export interface SessionLinkCopy {
+  accountId: string
+  sessionId: string
+  baselineHash: string | null
+  status: string
+  updatedAt: string
+}
+
+export interface SessionLink {
+  id: string
+  client: string
+  sourceAccountId: string
+  sourceSessionId: string
+  title: string
+  baselineHash: string | null
+  createdAt: string
+  updatedAt: string
+  copies: SessionLinkCopy[]
+}
+
+export interface SessionLinksResponse {
+  links: SessionLink[]
+}
+
+export interface LinkSyncRequest {
+  overwrite: boolean
+  targetAccountId?: string
+}
+
+export interface LinkSyncCopyResult {
+  accountId: string
+  sessionId: string
+  status: string
+  appended: number
+  overwritten: boolean
+  conflict: Record<string, unknown> | null
+  newBaselineHash: string | null
+  targetAhead?: boolean
+  error?: { code?: string; message?: string } | null
+}
+
+export interface LinkSyncResponse {
+  linkId: string
+  ok: boolean
+  failed: number
+  results: LinkSyncCopyResult[]
+}
+
+/* ── 自动轮换 ───────────────────────────────────────── */
+
+export interface RotateStatus {
+  enabled: boolean
+  strategy: string
+  lastRunAt: string | null
+  lastResult: Record<string, unknown> | null
+  nextRunAt: string | null
 }

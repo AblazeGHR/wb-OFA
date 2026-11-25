@@ -32,7 +32,7 @@ export function AdminTokenPrompt({ onRetried }: { onRetried?: () => void }) {
     <div data-testid="admin-token-prompt" className="mt-2 space-y-2">
       <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
         需要管理端 token（HTTP 401）：填入服务端 <code>OFA_ADMIN_TOKEN</code> 的值后重试。
-        token 只保存在本机 localStorage，不会回显到界面。
+        token 只保存在本标签页的 sessionStorage（关闭标签页即失效），不会回显到界面。
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -46,7 +46,7 @@ export function AdminTokenPrompt({ onRetried }: { onRetried?: () => void }) {
             }
           }}
           aria-label="管理端 token"
-          placeholder="Bearer token"
+          placeholder="Bearer token（仅本标签页有效）"
           autoComplete="off"
           data-testid="admin-token-input"
           className="h-8 w-56 rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"

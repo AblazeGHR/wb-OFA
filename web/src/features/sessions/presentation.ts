@@ -7,11 +7,12 @@ import type {
   SessionsClient,
 } from '../../lib/types'
 
-export const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide']
+export const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide', 'vscode']
 
 export const SESSION_CLIENT_LABEL: Record<SessionsClient, string> = {
   workbuddy: 'WorkBuddy',
   ide: 'CodeBuddy IDE',
+  vscode: 'VS Code 插件',
 }
 
 export const COPY_STATUS_LABEL: Record<SessionCopyStatus, string> = {

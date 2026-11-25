@@ -8,6 +8,8 @@ const TasksPage = lazy(() => import('./app/pages/TasksPage'))
 const ClientsPage = lazy(() => import('./app/pages/ClientsPage'))
 const ModelsPage = lazy(() => import('./app/pages/ModelsPage'))
 const PlaygroundPage = lazy(() => import('./app/pages/PlaygroundPage'))
+const TokenStatsPage = lazy(() => import('./app/pages/TokenStatsPage'))
+const SessionLinksPage = lazy(() => import('./app/pages/SessionLinksPage'))
 const SessionsPage = lazy(() => import('./app/pages/SessionsPage'))
 const SettingsPage = lazy(() => import('./app/pages/SettingsPage'))
 const KeysPage = lazy(() => import('./app/pages/KeysPage'))
@@ -24,6 +26,8 @@ export default function App() {
         <Route path="clients" element={<ClientsPage />} />
         <Route path="models" element={<ModelsPage />} />
         <Route path="playground" element={<PlaygroundPage />} />
+        <Route path="token-stats" element={<TokenStatsPage />} />
+        <Route path="session-links" element={<SessionLinksPage />} />
         <Route path="sessions" element={<SessionsPage />} />
         <Route path="gateway" element={<KeysPage />} />
         <Route path="logs" element={<LogsPage />} />

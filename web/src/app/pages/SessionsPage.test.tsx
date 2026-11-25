@@ -160,3 +160,20 @@ describe('会话页 · 虚拟化', () => {
     })
   })
 })
+
+describe('会话页 · 客户端范围', () => {
+  it('支持切换到 VS Code 客户端并按 client 请求', async () => {
+    renderPage()
+    await screen.findAllByTestId(/^session-row-/)
+
+    fireEvent.change(screen.getByTestId('sessions-client'), { target: { value: 'vscode' } })
+
+    await waitFor(() => {
+      const requests = mockRequests().filter((request) =>
+        request.path.startsWith('/api/sessions?'),
+      )
+      expect(requests.at(-1)?.path).toContain('client=vscode')
+    })
+    await waitFor(() => expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(4))
+  })
+})

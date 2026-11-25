@@ -18,13 +18,22 @@ import type {
   KeysResponse,
   KeyUpdateRequest,
   KeyUsageResponse,
+  LinkSyncRequest,
+  LinkSyncResponse,
   LogsResponse,
   ModelsResponse,
+  RotateStatus,
   StatsDailyResponse,
   StatsHourlyResponse,
   StatsKeysResponse,
   StatsModelsResponse,
   StatsOverviewResponse,
+  SessionLinksResponse,
+  TokenDailyResponse,
+  TokenOverviewResponse,
+  TokenProjectsResponse,
+  TokenSessionsResponse,
+  TokenStatsStatus,
   LoginFlow,
   LoginStartRequest,
   LoginStartResponse,
@@ -72,10 +81,15 @@ interface RequestOptions {
   signal?: AbortSignal
 }
 
-/** 管理端 token 只用于附加 Authorization 头，不参与渲染（OFA_ADMIN_TOKEN 场景，M3 出设置页）。 */
+/**
+ * 管理端 token 只用于附加 Authorization 头，不参与渲染。
+ *
+ * 存放位置：**sessionStorage**（键 `ofa.adminToken`）——关闭标签页即失效，
+ * 不写 localStorage；已有的 localStorage 旧值不会自动迁移（用户需重新输入）。
+ */
 export function getAdminToken(): string | null {
   try {
-    const token = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY)
+    const token = sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY)
     return token && token.length > 0 ? token : null
   } catch {
     return null
@@ -84,8 +98,8 @@ export function getAdminToken(): string | null {
 
 export function setAdminToken(token: string | null): void {
   try {
-    if (token) localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token)
-    else localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
+    if (token) sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token)
+    else sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
   } catch {
     /* 隐私模式忽略 */
   }
@@ -364,6 +378,68 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<GatewaySettings> {
     return request<GatewaySettings>('/api/gateway/settings', { method: 'PUT', body: patch, signal })
+  },
+
+  /* ── 本机 Token 统计（契约 §4.5）────────────────────── */
+
+  tokenStatsStatus(signal?: AbortSignal): Promise<TokenStatsStatus> {
+    return request<TokenStatsStatus>('/api/token-stats/status', { signal })
+  },
+
+  tokenStatsOverview(days: number, signal?: AbortSignal): Promise<TokenOverviewResponse> {
+    const query = toQueryString({ days })
+    return request<TokenOverviewResponse>(`/api/token-stats/overview${query}`, { signal })
+  },
+
+  tokenStatsDaily(days: number, signal?: AbortSignal): Promise<TokenDailyResponse> {
+    const query = toQueryString({ days })
+    return request<TokenDailyResponse>(`/api/token-stats/daily${query}`, { signal })
+  },
+
+  tokenStatsSessions(limit = 50, signal?: AbortSignal): Promise<TokenSessionsResponse> {
+    const query = toQueryString({ limit })
+    return request<TokenSessionsResponse>(`/api/token-stats/sessions${query}`, { signal })
+  },
+
+  tokenStatsProjects(limit = 20, signal?: AbortSignal): Promise<TokenProjectsResponse> {
+    const query = toQueryString({ limit })
+    return request<TokenProjectsResponse>(`/api/token-stats/projects${query}`, { signal })
+  },
+
+  /** POST /api/token-stats/refresh —— 202 + job（tokenstats.scan）。 */
+  tokenStatsRefresh(signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/token-stats/refresh', { method: 'POST', signal })
+  },
+
+  /* ── 会话关联（M2）────────────────────────────────── */
+
+  listSessionLinks(client?: string, signal?: AbortSignal): Promise<SessionLinksResponse> {
+    const query = toQueryString({ client })
+    return request<SessionLinksResponse>(`/api/session-links${query}`, { signal })
+  },
+
+  /** POST /api/session-links/{id}/sync —— 同步 HTTP，逐副本返回结果。 */
+  syncSessionLink(id: string, payload: LinkSyncRequest, signal?: AbortSignal): Promise<LinkSyncResponse> {
+    return request<LinkSyncResponse>(`/api/session-links/${encodeURIComponent(id)}/sync`, {
+      method: 'POST',
+      body: payload,
+      signal,
+    })
+  },
+
+  async deleteSessionLink(id: string): Promise<void> {
+    await request<unknown>(`/api/session-links/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  /* ── 自动轮换 ─────────────────────────────────────── */
+
+  rotateStatus(signal?: AbortSignal): Promise<RotateStatus> {
+    return request<RotateStatus>('/api/rotate/status', { signal })
+  },
+
+  /** POST /api/rotate/run-now —— 202 + jobId（不受 enabled 限制）。 */
+  rotateRunNow(signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/rotate/run-now', { method: 'POST', signal })
   },
 
   /** GET /api/models?refresh= —— 模型目录（refresh=true 强制探测上游）。 */

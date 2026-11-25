@@ -1,0 +1,125 @@
+//! 统一错误体：`{"error":{"code":"...","message":"...","details":{}}}`。
+//!
+//! 与 `docs/API_CONTRACT.md` §7 的错误码表对齐；状态码语义化（400/404/409/500）。
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+
+use crate::logging;
+
+/// 错误码常量（唯一构造点，避免各处手写字符串漂移）。
+pub mod code {
+    pub const INVALID_REQUEST: &str = "invalid_request";
+    pub const NOT_SUPPORTED: &str = "not_supported";
+    pub const SWITCH_IN_PROGRESS: &str = "switch_in_progress";
+    pub const JOB_NOT_FOUND: &str = "job_not_found";
+    pub const CLIENT_NOT_INSTALLED: &str = "client_not_installed";
+    pub const CLIENT_STATE_ERROR: &str = "client_state_error";
+    pub const PROCESS_ERROR: &str = "process_error";
+    pub const IO_ERROR: &str = "io_error";
+    pub const INTERNAL_ERROR: &str = "internal_error";
+    pub const NOT_FOUND: &str = "not_found";
+}
+
+/// sidecar 对外错误。
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub details: Value,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            details: json!({}),
+        }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = details;
+        self
+    }
+
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code::INVALID_REQUEST, message)
+    }
+
+    pub fn not_supported(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code::NOT_SUPPORTED, message)
+    }
+
+    pub fn switch_in_progress(current_job: Option<String>) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            code::SWITCH_IN_PROGRESS,
+            "已有切换任务在执行，请等待其结束后重试",
+        )
+        .with_details(json!({ "jobId": current_job }))
+    }
+
+    pub fn job_not_found(job_id: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            code::JOB_NOT_FOUND,
+            format!("任务不存在: {job_id}"),
+        )
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            code::INTERNAL_ERROR,
+            message,
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        // 消息里若混入凭据（上游错误串），出口再洗一次。
+        let body = json!({
+            "error": {
+                "code": self.code,
+                "message": logging::redact(&self.message),
+                "details": logging::redact_json(&self.details),
+            }
+        });
+        (self.status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_error_status_mapping_matches_contract() {
+        assert_eq!(
+            ApiError::invalid_request("x").status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(ApiError::not_supported("x").status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            ApiError::switch_in_progress(Some("job_1".into())).status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ApiError::job_not_found("job_1").status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn switch_in_progress_carries_current_job_id() {
+        let error = ApiError::switch_in_progress(Some("job_x".into()));
+        assert_eq!(error.details["jobId"], "job_x");
+        assert_eq!(error.code, code::SWITCH_IN_PROGRESS);
+    }
+}

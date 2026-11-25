@@ -11,6 +11,7 @@ from .accounts.checkin import CheckinService
 from .accounts.login import LoginService
 from .accounts.refresh import TokenRefresher
 from .accounts.rotate import RotateService
+from .accounts.session_links import SessionLinkService
 from .accounts.store import AccountStore
 from .config import Settings
 from .db import Database
@@ -41,6 +42,7 @@ class Runtime:
     refresher: TokenRefresher
     checkin: CheckinService
     rotate: RotateService
+    session_links: SessionLinkService
     tasks: TaskService
     scheduler: Scheduler
     locks: AccountLocks
@@ -82,6 +84,7 @@ class Runtime:
         rotate = RotateService(
             store, settings, settings_store, credits, jobs, sidecar, sidecar_supervisor
         )
+        session_links = SessionLinkService(db, store, settings, sidecar)
         tasks = TaskService(jobs, store, checkin, refresher, locks, rotate=rotate)
         scheduler = Scheduler(tasks, settings_store, jobs)
         return cls(
@@ -96,6 +99,7 @@ class Runtime:
             refresher=refresher,
             checkin=checkin,
             rotate=rotate,
+            session_links=session_links,
             tasks=tasks,
             scheduler=scheduler,
             locks=locks,

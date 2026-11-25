@@ -737,13 +737,17 @@ def build_parser() -> argparse.ArgumentParser:
     sessions = sub.add_parser('sessions', help='会话枚举 / 复制（经 sidecar）')
     sessions_sub = sessions.add_subparsers(dest='sessions_command', required=True)
     sessions_list = sessions_sub.add_parser('list', help='列出会话')
-    sessions_list.add_argument('--client', required=True, choices=('workbuddy', 'ide'), help='客户端 target')
+    sessions_list.add_argument(
+        '--client', required=True, choices=('workbuddy', 'ide', 'vscode'), help='客户端 target'
+    )
     sessions_list.add_argument('--account', required=True, help='账号 id（uid/variant 由凭据解析）')
     sessions_list.add_argument('--roots', default=None, help='数据根覆盖（分号/逗号分隔，沙箱用）')
     sessions_copy = sessions_sub.add_parser('copy', help='复制会话到另一个账号')
     sessions_copy.add_argument('--from', dest='from_account', required=True, help='源账号 id')
     sessions_copy.add_argument('--to', dest='to_account', required=True, help='目标账号 id')
-    sessions_copy.add_argument('--client', required=True, choices=('workbuddy', 'ide'), help='客户端 target')
+    sessions_copy.add_argument(
+        '--client', required=True, choices=('workbuddy', 'ide', 'vscode'), help='客户端 target'
+    )
     sessions_copy.add_argument('--sessions', required=True, help='会话 id，逗号分隔（不可为空）')
     sessions_copy.add_argument('--no-restart', action='store_true', help='复制后不重启客户端')
     sessions_copy.add_argument('--roots', default=None, help='数据根覆盖（分号/逗号分隔，沙箱用）')

@@ -105,8 +105,10 @@ def session_params(
     """
     row, secrets = _account_secrets(runtime, account_id)
     uid = account_uid(secrets)
-    if client == 'ide' and not uid:
-        raise ApiError(422, 'invalid_request', 'IDE 会话需要 uid：账号凭据里没有 uid，请重新登录')
+    if client in ('ide', 'vscode') and not uid:
+        raise ApiError(
+            422, 'invalid_request', f'{client} 会话需要 uid：账号凭据里没有 uid，请重新登录'
+        )
     params: dict[str, Any] = {'accountId': row['id'], 'variant': row['variant']}
     if include_client:
         params['client'] = client
@@ -161,6 +163,44 @@ def _sidecar_job_runner(
         return result
 
     return runner
+
+
+def enrich_link_suggestion(result: dict[str, Any]) -> None:
+    """给 sidecar 的 linkSuggestion 补 `sourceSessionId`（契约要求，sidecar 目前不返回）。
+
+    - 单会话复制：直接用请求里的源会话 id；
+    - 批量复制：用 sidecar 逐条回执里的 `sourceId` 反查（按 `newId` 对应），
+      并给每个 copy 附上 `sourceId`；只有全部 copy 同源时才写组级 `sourceSessionId`。
+    """
+    suggestion = result.get('linkSuggestion')
+    if not isinstance(suggestion, dict):
+        return
+    sidecar_job = result.get('sidecar') if isinstance(result.get('sidecar'), dict) else {}
+    sidecar_result = sidecar_job.get('result') if isinstance(sidecar_job.get('result'), dict) else {}
+    sidecar_copies = sidecar_result.get('copies') if isinstance(sidecar_result.get('copies'), list) else []
+    by_new_id = {
+        str(item.get('newId')): str(item.get('sourceId'))
+        for item in sidecar_copies
+        if isinstance(item, dict) and item.get('newId') and item.get('sourceId')
+    }
+
+    copies = suggestion.get('copies') if isinstance(suggestion.get('copies'), list) else []
+    source_ids: set[str] = set()
+    for copy in copies:
+        if not isinstance(copy, dict):
+            continue
+        source_id = str(copy.get('sourceId') or by_new_id.get(str(copy.get('sessionId') or '')) or '')
+        if source_id:
+            copy['sourceId'] = source_id
+            source_ids.add(source_id)
+
+    if suggestion.get('sourceSessionId'):
+        return
+    requested = result.get('sessionIds') if isinstance(result.get('sessionIds'), list) else []
+    if len(requested) == 1:
+        suggestion['sourceSessionId'] = requested[0]
+    elif len(source_ids) == 1:
+        suggestion['sourceSessionId'] = next(iter(source_ids))
 
 
 @router.get('/clients', response_model=ClientsResponse)
@@ -293,20 +333,33 @@ async def copy_sessions(
     except SidecarError as exc:
         _raise_sidecar(exc, runtime)
 
+    base_runner = _sidecar_job_runner(
+        runtime,
+        sidecar_job_id,
+        timeout_code='session_copy_timeout',
+        timeout_label='会话复制',
+        result_base={
+            'client': payload.client,
+            'fromAccountId': from_row['id'],
+            'toAccountId': to_row['id'],
+            'sessionIds': list(payload.sessionIds),
+        },
+    )
+
+    async def runner_with_links(handle) -> dict[str, Any]:  # noqa: ANN001 - JobHandle
+        result = await base_runner(handle)
+        enrich_link_suggestion(result)
+        try:
+            links = runtime.session_links.ensure_from_copy_result(result)
+            if links:
+                result['links'] = links
+        except Exception:  # noqa: BLE001 - 自动建组失败不能影响复制任务
+            log.warning('复制后自动建会话关联失败（已忽略）', exc_info=True)
+        return result
+
     job_id, created = runtime.jobs.submit(
         SESSION_COPY_JOB_TYPE,
-        _sidecar_job_runner(
-            runtime,
-            sidecar_job_id,
-            timeout_code='session_copy_timeout',
-            timeout_label='会话复制',
-            result_base={
-                'client': payload.client,
-                'fromAccountId': from_row['id'],
-                'toAccountId': to_row['id'],
-                'sessionIds': list(payload.sessionIds),
-            },
-        ),
+        runner_with_links,
         dedupe_key=SESSION_COPY_DEDUPE_KEY,
         total=100,
         accounts=[from_row['id'], to_row['id']],

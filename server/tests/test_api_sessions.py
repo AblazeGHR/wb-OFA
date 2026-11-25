@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 import respx
 
 from tests.test_api_switch import SIDECAR, sidecar_up, wait_job
@@ -66,20 +67,38 @@ async def test_sessions_list_requires_client_and_account(client) -> None:
 
 async def test_sessions_list_rejects_unknown_client(client, seed_account) -> None:
     account = seed_account()
-    response = await client.get(f"/api/sessions?client=vscode&accountId={account['id']}")
+    response = await client.get(f"/api/sessions?client=sublime&accountId={account['id']}")
     assert response.status_code == 422
 
 
-async def test_sessions_ide_requires_uid(client, runtime, seed_account) -> None:
+@pytest.mark.parametrize('client_name', ['ide', 'vscode'])
+async def test_sessions_uid_required_clients(client, runtime, seed_account, client_name: str) -> None:
     account = seed_account()
     clear_uid(runtime, account['id'])
     with respx.mock(assert_all_called=False) as mock:
         sidecar_up(mock)
         route = mock.get(f'{SIDECAR}/sessions').mock(return_value=httpx.Response(200, json={'sessions': []}))
-        response = await client.get(f"/api/sessions?client=ide&accountId={account['id']}")
+        response = await client.get(f"/api/sessions?client={client_name}&accountId={account['id']}")
     assert response.status_code == 422
     assert 'uid' in response.json()['error']['message']
     assert route.call_count == 0
+
+
+async def test_sessions_vscode_forwards_uid_and_variant(client, seed_account) -> None:
+    account = seed_account(uid='u-12345678')
+    payload = {'sessions': [], 'source': {'client': 'vscode', 'accountId': account['id']}}
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        route = mock.get(f'{SIDECAR}/sessions').mock(return_value=httpx.Response(200, json=payload))
+        response = await client.get(f"/api/sessions?client=vscode&accountId={account['id']}")
+    assert response.status_code == 200
+    query = dict(route.calls.last.request.url.params)
+    assert query == {
+        'client': 'vscode',
+        'accountId': account['id'],
+        'variant': 'cn',
+        'uid': 'u-12345678',
+    }
 
 
 async def test_sessions_workbuddy_tolerates_missing_uid(client, runtime, seed_account) -> None:

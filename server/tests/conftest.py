@@ -82,18 +82,20 @@ def seed_account(runtime: Runtime):
         variant: str = 'cn',
         nickname: str = 'Ablaze',
         access_token: str = 'tok-seed-abcdef123456',
+        refresh_token: str = '',
         domain: str = '',
         enterprise_id: str = '',
+        token_expires_at: str | None = None,
     ) -> dict:
         return runtime.store.upsert_login(
             variant=variant,
             uid=uid,
             nickname=nickname,
             enterprise_id=enterprise_id,
-            token_expires_at=None,
+            token_expires_at=token_expires_at,
             secrets={
                 'access_token': access_token,
-                'refresh_token': '',
+                'refresh_token': refresh_token,
                 'expires_at': None,
                 'domain': domain,
                 'uid': uid,

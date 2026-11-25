@@ -15,7 +15,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -185,11 +185,22 @@ class CreditsService:
         store: Any,
         settings: Settings,
         client: CreditsClient | None = None,
+        ttl_provider: Callable[[], int] | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.client = client or CreditsClient(settings)
         self._cache: dict[str, tuple[float, CreditsResult]] = {}
+        # 动态 TTL（GET/PUT /api/settings 的 credits.cacheTtlSec 热生效）
+        self._ttl_provider = ttl_provider
+
+    def ttl_sec(self) -> int:
+        if self._ttl_provider is not None:
+            try:
+                return max(0, int(self._ttl_provider()))
+            except Exception:  # noqa: BLE001 - 读取设置失败退回默认值
+                pass
+        return self.settings.credits_cache_ttl_sec
 
     # ── 缓存 ─────────────────────────────────────────────
     def cached(self, account_id: str) -> CreditsResult | None:
@@ -197,7 +208,7 @@ class CreditsService:
         if entry is None:
             return None
         stamp, result = entry
-        if time.monotonic() - stamp > self.settings.credits_cache_ttl_sec:
+        if time.monotonic() - stamp > self.ttl_sec():
             return None
         return result
 
@@ -212,7 +223,13 @@ class CreditsService:
             self._cache.pop(account_id, None)
 
     # ── 查询 ─────────────────────────────────────────────
-    async def refresh(self, account_id: str, *, force: bool = False) -> dict[str, Any]:
+    async def refresh(
+        self,
+        account_id: str,
+        *,
+        force: bool = False,
+        reason: str = 'billing',
+    ) -> dict[str, Any]:
         """查询一次积分并落库。返回任务结果片段（不含任何凭据）。
 
         `force=False` 时命中 60 秒缓存直接返回（`cached=True`），避免短时间内反复
@@ -276,6 +293,7 @@ class CreditsService:
             capacity=result.capacity,
             soonest_expire_at=result.soonest_expire_at,
             source=result.source,
+            reason=reason,
         )
         self._cache[account_id] = (time.monotonic(), result)
         log.info('积分已更新 account=%s remaining=%s', account_id, result.remaining)

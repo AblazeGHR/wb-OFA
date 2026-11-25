@@ -66,6 +66,8 @@ class JobService:
         self._tasks: dict[str, asyncio.Task] = {}
         self._dedupe: dict[str, str] = {}
         self._targets: dict[str, set[str]] = {}
+        # 完成事件：调度器需要「等这一轮跑完再排下一轮」，但不需要结果 payload
+        self._done: dict[str, asyncio.Event] = {}
 
     # ── 提交 ─────────────────────────────────────────────
     def submit(
@@ -98,6 +100,7 @@ class JobService:
         if dedupe_key:
             self._dedupe[dedupe_key] = job_id
         self._targets[job_id] = set(accounts)
+        self._done[job_id] = asyncio.Event()
         task = loop.create_task(self._run(job_id, runner, handle, dedupe_key))
         self._tasks[job_id] = task
         log.info('任务已创建 id=%s type=%s', job_id, job_type)
@@ -142,6 +145,22 @@ class JobService:
             self._targets.pop(job_id, None)
             if dedupe_key:
                 self._dedupe.pop(dedupe_key, None)
+            # 先摘掉登记再放行：等待者持有 event 引用，仍会被唤醒；
+            # 无人等待的任务不会在 `_done` 里留垃圾。
+            event = self._done.pop(job_id, None)
+            if event is not None:
+                event.set()
+
+    async def wait(self, job_id: str, timeout: float | None = None) -> bool:
+        """等待任务进入终态（调度器串行执行用）。超时返回 False，不取消任务。"""
+        event = self._done.get(job_id)
+        if event is None:
+            return True  # 已结束（或不是本进程创建的）：无需等待
+        try:
+            await asyncio.wait_for(event.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        return True
 
     # ── 查询 ─────────────────────────────────────────────
     def get(self, job_id: str) -> dict[str, Any] | None:
@@ -192,6 +211,9 @@ class JobService:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 关闭阶段吞掉即可
                 pass
+        for event in self._done.values():
+            event.set()
+        self._done.clear()
         self._tasks.clear()
         self._targets.clear()
         self._dedupe.clear()

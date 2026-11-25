@@ -102,3 +102,22 @@ def test_console_script_is_installed() -> None:
     scripts = Path(sys.executable).parent
     candidates = [scripts / 'ofa.exe', scripts / 'ofa']
     assert any(path.exists() for path in candidates), f'未找到 ofa 控制台脚本：{scripts}'
+
+
+def test_scheduler_starts_and_stops_with_server(settings: Settings, caplog) -> None:
+    """`ofa serve` 生命周期内调度器随服务启停（真实 uvicorn + lifespan）。"""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    server, thread, port = start_server(settings)
+    try:
+        with httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=10) as client:
+            assert client.get('/api/health').json()['ok'] is True
+            body = client.get('/api/settings').json()
+            assert body['scheduler']['checkin']['enabled'] is True
+    finally:
+        server.should_exit = True
+        thread.join(timeout=20)
+
+    assert '调度器已启动' in caplog.text
+    assert '调度器已停止' in caplog.text

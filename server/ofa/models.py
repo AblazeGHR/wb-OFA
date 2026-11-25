@@ -106,3 +106,41 @@ class ErrorDetail(BaseModel):
 
 class ErrorBody(BaseModel):
     error: ErrorDetail
+
+
+class CheckinLog(BaseModel):
+    """签到/保活/活跃上报的一条留痕（checkin_logs）。"""
+
+    id: int
+    accountId: str
+    kind: str
+    status: str
+    message: str = ''
+    createdAt: str
+
+
+class CheckinLogsResponse(BaseModel):
+    logs: list[CheckinLog]
+
+
+class SchedulerTaskSettings(BaseModel):
+    enabled: bool
+    times: list[str]
+
+
+class SchedulerSettings(BaseModel):
+    checkin: SchedulerTaskSettings
+    keepalive: SchedulerTaskSettings
+    active: SchedulerTaskSettings
+
+
+class CreditsSettings(BaseModel):
+    cacheTtlSec: int
+    staleSec: int
+
+
+class AppSettings(BaseModel):
+    """GET/PUT /api/settings：只暴露调度与积分两组键。"""
+
+    scheduler: SchedulerSettings
+    credits: CreditsSettings

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from ..config import Settings
@@ -17,6 +18,7 @@ from ..db import Database
 from ..ids import now_iso, new_id, seconds_since
 from ..security import dpapi
 from ..security.redact import mask_uid, scrub
+from ..tencent.credits import CreditPackage, decode_packages, packages_json
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +27,7 @@ SECRET_FORMAT = 'json-v1'
 _ACCOUNT_COLUMNS = (
     'id, variant, nickname, uid_hash, uid_masked, enterprise_id, status, token_expires_at,'
     ' last_checkin_at, credits_remaining, credits_capacity, credits_soonest_expire_at,'
-    ' credits_updated_at, credits_error, created_at, updated_at'
+    ' credits_updated_at, credits_error, credits_packages_json, created_at, updated_at'
 )
 
 
@@ -74,6 +76,7 @@ class AccountStore:
                 'remaining': row['credits_remaining'],
                 'capacity': row['credits_capacity'],
                 'soonestExpireAt': row['credits_soonest_expire_at'],
+                'packages': decode_packages(row['credits_packages_json']),
                 'updatedAt': updated_at,
                 'stale': stale,
                 'error': scrub(error) if error else None,
@@ -262,18 +265,30 @@ class AccountStore:
         soonest_expire_at: str | None,
         source: str = 'billing',
         reason: str | None = None,
+        packages: Sequence[CreditPackage] | None = None,
     ) -> None:
         """写入一次成功的积分查询结果，并留一条 snapshot（余额有变化再记流水）。"""
         stamp = now_iso()
         previous = self.db.scalar('SELECT credits_remaining FROM accounts WHERE id = ?', (account_id,))
         remaining_value = _credit_number(remaining)
         capacity_value = _credit_number(capacity)
+        # 查询成功但没有任何积分包时也要写 '[]'，清掉上一次的陈旧明细。
+        packages_value = packages_json(packages or ())
         with self.db.write() as conn:
             conn.execute(
                 'UPDATE accounts SET credits_remaining = ?, credits_capacity = ?,'
-                ' credits_soonest_expire_at = ?, credits_updated_at = ?, credits_error = NULL,'
+                ' credits_soonest_expire_at = ?, credits_packages_json = ?,'
+                ' credits_updated_at = ?, credits_error = NULL,'
                 ' updated_at = ? WHERE id = ?',
-                (remaining_value, capacity_value, soonest_expire_at, stamp, stamp, account_id),
+                (
+                    remaining_value,
+                    capacity_value,
+                    soonest_expire_at,
+                    packages_value,
+                    stamp,
+                    stamp,
+                    account_id,
+                ),
             )
             conn.execute(
                 'INSERT INTO credit_snapshots (account_id, remaining, capacity, soonest_expire_at, source, fetched_at)'

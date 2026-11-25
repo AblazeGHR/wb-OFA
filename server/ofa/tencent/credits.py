@@ -11,8 +11,10 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -20,7 +22,7 @@ from typing import Any, Callable
 import httpx
 
 from ..config import Settings
-from ..ids import iso_from_epoch
+from ..ids import iso_from_epoch, parse_iso
 from ..security import dpapi
 from . import realm
 from .auth import AuthClient, UpstreamError, envelope
@@ -30,6 +32,31 @@ log = logging.getLogger(__name__)
 _PACKAGE_END_LAYOUT = '%Y-%m-%d %H:%M:%S'
 _PACKAGE_END_TZ = timezone(timedelta(hours=8))
 
+# 套餐名称/状态字段（对齐 wb-switch `resource_summary`：PackageName 优先，
+# 状态取原始 Status 数值）。
+_PACKAGE_NAME_KEYS = ('PackageName', 'packageName')
+_PACKAGE_STATUS_KEYS = ('Status', 'status')
+
+FALLBACK_PACKAGE_LABEL = '积分包'
+EXPIRING_SOON_DAYS = 7
+MAX_PACKAGES = 100
+_EXPIRING_SOON = timedelta(days=EXPIRING_SOON_DAYS)
+
+
+@dataclass(frozen=True, slots=True)
+class CreditPackage:
+    """单个积分包（只保留 remaining>0 的包）。
+
+    `expire_at` 是 ISO 8601 字符串（与 API 同形）；`status` 是上游 `Status`
+    原值（数字），缺失时为 `unknown`。
+    """
+
+    remaining: int | float
+    capacity: int | float
+    expire_at: str | None
+    label: str
+    status: int | float | str
+
 
 @dataclass(frozen=True, slots=True)
 class CreditsResult:
@@ -37,6 +64,7 @@ class CreditsResult:
     capacity: int | float | None
     soonest_expire_at: str | None
     source: str = 'billing'
+    packages: tuple[CreditPackage, ...] = ()
 
 
 def _num(item: dict[str, Any], key: str) -> float:
@@ -82,6 +110,174 @@ def package_expiry(item: dict[str, Any]) -> int | None:
     except ValueError:
         return None
     return int(naive.replace(tzinfo=_PACKAGE_END_TZ).timestamp())
+
+
+def package_label(item: dict[str, Any]) -> str:
+    """套餐展示名：取 `PackageName`，缺失/空白回退「积分包」。"""
+    for key in _PACKAGE_NAME_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return FALLBACK_PACKAGE_LABEL
+
+
+def package_status(item: dict[str, Any]) -> int | float | str:
+    """上游 `Status` 原值：数字原样（整数值去掉小数尾），缺失返回 `unknown`。"""
+    for key in _PACKAGE_STATUS_KEYS:
+        if key not in item:
+            continue
+        value = item[key]
+        if isinstance(value, bool) or value is None:
+            return 'unknown'
+        if isinstance(value, (int, float)):
+            return round_credits(value)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return 'unknown'
+            try:
+                return round_credits(float(text))
+            except ValueError:
+                return text  # 非数字状态原样保留（前端自行决定展示）
+        return 'unknown'
+    return 'unknown'
+
+
+def build_packages(accounts: Iterable[Any]) -> tuple[CreditPackage, ...]:
+    """从 billing `Accounts` 数组构造积分包列表。
+
+    - 只保留 remaining > 0；
+    - 按 expireAt 升序，无到期时间的排最后（保持上游顺序，稳定排序）；
+    - 最多 100 条（上游 PageSize=100，这里再钳一次防御脏数据）。
+    """
+    entries: list[tuple[int | None, int, CreditPackage]] = []
+    for index, item in enumerate(accounts):
+        if not isinstance(item, dict):
+            continue
+        remain = max(0.0, package_remain(item))
+        if remain <= 0:
+            continue
+        expiry = package_expiry(item)
+        entries.append(
+            (
+                expiry,
+                index,
+                CreditPackage(
+                    remaining=round_credits(remain),
+                    capacity=round_credits(package_capacity(item)),
+                    expire_at=iso_from_epoch(expiry) if expiry is not None else None,
+                    label=package_label(item),
+                    status=package_status(item),
+                ),
+            )
+        )
+    # None（长期有效）排最后；同一时刻按上游顺序，便于对账。
+    entries.sort(key=lambda entry: (entry[0] is None, entry[0] or 0, entry[1]))
+    return tuple(package for _at, _index, package in entries[:MAX_PACKAGES])
+
+
+def package_record(package: CreditPackage) -> dict[str, Any]:
+    """入库形态（只含白名单字段，不含上游原始 item）。"""
+    return {
+        'remaining': package.remaining,
+        'capacity': package.capacity,
+        'expireAt': package.expire_at,
+        'label': package.label,
+        'status': package.status,
+    }
+
+
+def packages_json(packages: Iterable[CreditPackage]) -> str:
+    return json.dumps([package_record(package) for package in packages], ensure_ascii=False)
+
+
+def _stored_status(value: Any) -> int | float | str:
+    if isinstance(value, bool) or value is None:
+        return 'unknown'
+    if isinstance(value, (int, float)):
+        return round_credits(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return 'unknown'
+
+
+def _public_package(record: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    """公开形态：在入库字段基础上补 `used` / `expiringSoon` / `expired`。
+
+    派生字段在**读取时**算，不是落库时算：一个明天到期的包，今天刷新、后天再看
+    也应该显示「已过期」，不能停在刷新那一刻的判断。
+    """
+    remaining = record['remaining']
+    capacity = record['capacity']
+    try:
+        used = round_credits(max(0.0, float(capacity) - float(remaining)))
+    except (TypeError, ValueError):  # pragma: no cover - 入库前已校验为数字
+        used = 0
+    expire_at = record.get('expireAt')
+    at = parse_iso(expire_at if isinstance(expire_at, str) else None)
+    expired = at is not None and at <= now
+    expiring_soon = at is not None and not expired and (at - now) <= _EXPIRING_SOON
+    return {
+        'remaining': remaining,
+        'capacity': capacity,
+        'expireAt': expire_at,
+        'label': record['label'],
+        'status': record['status'],
+        'used': used,
+        'expiringSoon': expiring_soon,
+        'expired': expired,
+    }
+
+
+def packages_public(
+    packages: Iterable[CreditPackage],
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    moment = now or datetime.now().astimezone()
+    return [_public_package(package_record(package), moment) for package in packages]
+
+
+def decode_packages(
+    raw: str | None,
+    *,
+    now: datetime | None = None,
+    limit: int = MAX_PACKAGES,
+) -> list[dict[str, Any]]:
+    """`credits_packages_json` → API 字段；任何畸形数据都跳过，绝不抛异常。"""
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    moment = now or datetime.now().astimezone()
+    result: list[dict[str, Any]] = []
+    for item in items:
+        if len(result) >= max(0, limit):
+            break
+        if not isinstance(item, dict):
+            continue
+        remaining = item.get('remaining')
+        capacity = item.get('capacity')
+        if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
+            continue
+        if isinstance(capacity, bool) or not isinstance(capacity, (int, float)):
+            continue
+        if float(remaining) <= 0:
+            continue  # 与写入侧同一不变式：只展示仍有余额的包
+        expire_at = item.get('expireAt')
+        record = {
+            'remaining': round_credits(float(remaining)),
+            'capacity': round_credits(max(0.0, float(capacity))),
+            'expireAt': expire_at.strip() if isinstance(expire_at, str) and expire_at.strip() else None,
+            'label': str(item.get('label') or FALLBACK_PACKAGE_LABEL),
+            'status': _stored_status(item.get('status')),
+        }
+        result.append(_public_package(record, moment))
+    return result
 
 
 def extract_resource_accounts(data: object) -> list | None:
@@ -174,6 +370,7 @@ class CreditsClient:
             capacity=round_credits(capacity),
             soonest_expire_at=iso_from_epoch(expiries[0]) if expiries else None,
             source='billing',
+            packages=build_packages(accounts),
         )
 
 
@@ -248,6 +445,7 @@ class CreditsService:
                     'remaining': cached.remaining,
                     'capacity': cached.capacity,
                     'soonestExpireAt': cached.soonest_expire_at,
+                    'packages': packages_public(cached.packages),
                     'cached': True,
                     'cacheAgeSec': self.cache_age(account_id),
                     'error': None,
@@ -294,15 +492,22 @@ class CreditsService:
             soonest_expire_at=result.soonest_expire_at,
             source=result.source,
             reason=reason,
+            packages=result.packages,
         )
         self._cache[account_id] = (time.monotonic(), result)
-        log.info('积分已更新 account=%s remaining=%s', account_id, result.remaining)
+        log.info(
+            '积分已更新 account=%s remaining=%s packages=%s',
+            account_id,
+            result.remaining,
+            len(result.packages),
+        )
         return {
             'accountId': account_id,
             'ok': True,
             'remaining': result.remaining,
             'capacity': result.capacity,
             'soonestExpireAt': result.soonest_expire_at,
+            'packages': packages_public(result.packages),
             'cached': False,
             'error': None,
         }

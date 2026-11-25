@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..gateway.errors import GatewayError
+from ..gateway.errors import GatewayError, anthropic_body, anthropic_type_for
 from ..security.redact import scrub
 
 log = logging.getLogger(__name__)
@@ -61,9 +61,19 @@ def error_response(
 ) -> JSONResponse:
     """统一错误响应。
 
-    `/v1/*` 是 OpenAI 兼容端点，错误体必须是协议原生形状（docs/API_CONTRACT.md §4），
-    因此按路径分流；管理端继续用契约信封。
+    `/v1/*` 是兼容端点，错误体必须是**协议原生**形状（docs/API_CONTRACT.md §4）：
+
+    - `/v1/messages*`（Anthropic）→ `{"type":"error","error":{"type","message"}}`；
+    - 其余 `/v1/*`（OpenAI）→ `{"error":{"message","type","param","code"}}`；
+    - 管理端 `/api/*` 继续用契约信封。
     """
+    if path.startswith('/v1/messages'):
+        return JSONResponse(
+            status_code=status_code,
+            content=anthropic_body(
+                scrub(message), status_code=status_code, type=anthropic_type_for(status_code)
+            ),
+        )
     if path.startswith('/v1'):
         return JSONResponse(
             status_code=status_code,
@@ -97,8 +107,12 @@ def install_exception_handlers(app: FastAPI) -> None:
         return error_response(exc.status_code, exc.code, exc.message, exc.details)
 
     @app.exception_handler(GatewayError)
-    async def _gateway_error(_: Request, exc: GatewayError) -> JSONResponse:  # noqa: ANN202
-        # `/v1/*` 的错误体是 OpenAI 原生格式（契约要求），不走管理端信封。
+    async def _gateway_error(request: Request, exc: GatewayError) -> JSONResponse:  # noqa: ANN202
+        # `/v1/*` 的错误体是协议原生格式（契约要求），不走管理端信封。
+        if request.url.path.startswith('/v1/messages'):
+            return JSONResponse(
+                status_code=exc.status_code, content=exc.anthropic_body(), headers=exc.headers or None
+            )
         return JSONResponse(status_code=exc.status_code, content=exc.body(), headers=exc.headers or None)
 
     @app.exception_handler(RequestValidationError)

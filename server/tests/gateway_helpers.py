@@ -93,3 +93,37 @@ def usage_frame(prompt: int = 11, completion: int = 7) -> bytes:
 
 def json_error(status: int, body: dict[str, Any]) -> httpx.Response:
     return httpx.Response(status, json=body)
+
+
+def parse_sse_events(raw: bytes) -> list[tuple[str, dict[str, Any]]]:
+    """把带 `event:` 行的 SSE 响应体解析成 [(事件名, 载荷)]。
+
+    chat 协议的裸 `data:` 帧（无 event 行）返回事件名为空串，便于两类断言共存。
+    """
+    events: list[tuple[str, dict[str, Any]]] = []
+    text = raw.decode('utf-8', 'replace').replace('\r\n', '\n')
+    for block in text.split('\n\n'):
+        if not block.strip():
+            continue
+        name = ''
+        data_lines: list[str] = []
+        for line in block.split('\n'):
+            if line.startswith('event:'):
+                name = line[6:].strip()
+            elif line.startswith('data:'):
+                data_lines.append(line[5:].lstrip())
+        if not data_lines:
+            continue
+        payload = '\n'.join(data_lines)
+        if payload == '[DONE]':
+            events.append((name, {'done': True}))
+            continue
+        try:
+            events.append((name, json.loads(payload)))
+        except ValueError:
+            continue
+    return events
+
+
+def event_names(raw: bytes) -> list[str]:
+    return [name for name, _payload in parse_sse_events(raw)]

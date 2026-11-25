@@ -230,6 +230,14 @@ OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放
 - `GET /api/stats/models` / `GET /api/stats/keys`
 - `GET /api/models?refresh=false` → `{models:[{id,displayName,contextWindow,maxOutput,capabilities,multiplier:null,observedCreditsPerRequest,source}], source, fetchedAt}`
 - `POST /api/playground/chat` → 与 `/v1/chat/completions` 同 body，管理员本地调试；不建 key、不计配额
+- `GET /api/rate-limits` → `{scannedAt,source:"gateway",accounts:[{accountId,limited:[{model,resetAt,firstSeenAt,hitCount}]}]}`；`resetAt`/`firstSeenAt` 为 **epoch 毫秒**，只含 `resetAt>now`，账号按 `accountId` 升序、账号内按 `resetAt` 升序，无事件时 `accounts: []`
+
+模型限额口径（`GET /api/rate-limits`）：
+
+- 只统计**经本网关转发**时上游返回的 429 / `soft_rate`，且必须能归因到具体模型；无 `model` 的软限流只冷却账号，不入台账。
+- **不扫客户端日志**：不读 `~/.wb-switch`、不读 CLI/IDE 会话与日志。本地 CLI/IDE 直连上游产生的限额不在此台账内（后续可接 sidecar 补齐）。
+- 同一 (账号, 模型) 多次命中：`resetAt` 取最大、`firstSeenAt` 取最小、`hitCount` 累加；窗口解除后再次命中按新窗口计。
+- 不持久化：只在内存，进程重启即清，与 pool 冷却一致。
 
 `multiplier` 无真源时恒为 `null`，只提供实测 `observedCreditsPerRequest`，不编造。
 

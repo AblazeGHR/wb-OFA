@@ -186,7 +186,7 @@ class ClientsResponse(BaseModel):
     sidecar: Literal['down', 'ready'] = 'down'
 
 
-SessionsClient = Literal['workbuddy', 'ide']
+SessionsClient = Literal['workbuddy', 'ide', 'vscode']
 
 
 class SessionsCopyOptions(BaseModel):
@@ -200,3 +200,70 @@ class SessionsCopyRequest(BaseModel):
     sessionIds: list[str] = Field(default_factory=list)
     options: SessionsCopyOptions = Field(default_factory=SessionsCopyOptions)
     roots: list[str] = Field(default_factory=list)
+
+
+class SessionLinkCopyInput(BaseModel):
+    accountId: str
+    sessionId: str
+    baselineHash: str | None = None
+
+
+class SessionLinkCreateRequest(BaseModel):
+    client: str
+    sourceAccountId: str
+    sourceSessionId: str
+    title: str | None = None
+    copies: list[SessionLinkCopyInput] = Field(default_factory=list)
+
+
+class SessionLinkSyncRequest(BaseModel):
+    overwrite: bool = False
+    targetAccountId: str | None = None
+
+
+class SessionLinkCopy(BaseModel):
+    accountId: str
+    sessionId: str
+    baselineHash: str | None = None
+    status: str = 'pending'
+    updatedAt: str
+
+
+class SessionLink(BaseModel):
+    id: str
+    client: str
+    sourceAccountId: str
+    sourceSessionId: str
+    title: str = ''
+    baselineHash: str | None = None
+    createdAt: str
+    updatedAt: str
+    copies: list[SessionLinkCopy] = Field(default_factory=list)
+
+
+class SessionLinksResponse(BaseModel):
+    links: list[SessionLink]
+
+
+class SessionLinkSyncCopyResult(BaseModel):
+    accountId: str
+    sessionId: str
+    status: str
+    appended: int = 0
+    overwritten: bool = False
+    conflict: dict[str, Any] | None = None
+    newBaselineHash: str | None = None
+    targetAhead: bool = False
+    error: dict[str, Any] | None = None
+
+
+class SessionLinkSyncResponse(BaseModel):
+    linkId: str
+    ok: bool
+    failed: int = 0
+    results: list[SessionLinkSyncCopyResult] = Field(default_factory=list)
+
+
+class DeleteSessionLinkResponse(BaseModel):
+    deleted: bool
+    id: str

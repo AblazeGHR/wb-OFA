@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import Depends, FastAPI
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import accounts as accounts_api
@@ -19,15 +20,17 @@ from .api import gateway_admin as api_gateway_admin
 from .api import health as health_api
 from .api import jobs as jobs_api
 from .api import rotate as rotate_api
+from .api import session_links as session_links_api
 from .api import settings as settings_api
 from .api import switch as switch_api
 from .api.deps import require_admin
-from .api.errors import install_exception_handlers
+from .api.errors import ApiError, install_exception_handlers
 from .config import Settings
 from .gateway import admin as gateway_settings_admin
 from .gateway import router as gateway_router
 from .runtime import Runtime
 from .security import install_log_redaction
+from .tokenstats import router as tokenstats_router
 
 log = logging.getLogger(__name__)
 
@@ -66,12 +69,15 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
     app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
     app.include_router(switch_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(session_links_api.router, prefix='/api', dependencies=guarded)
     app.include_router(rotate_api.router, prefix='/api', dependencies=guarded)
 
     # 网关管理面（密钥/日志/统计/模型/测试台）：独立模块，统一挂 /api + 管理端鉴权。
     app.include_router(api_gateway_admin.router, prefix='/api', dependencies=guarded)
     # 网关配置（模型别名/日志保留）：独立小模块，路径自带 /gateway 前缀。
     app.include_router(gateway_settings_admin.router, prefix='/api', dependencies=guarded)
+    # 本机 Token 统计：独立模块自带 /api 前缀与 require_admin。
+    tokenstats_router.install(app)
 
     # `/v1/*` 用网关密钥鉴权（每个端点自己依赖 `require_api_key`），
     # 与管理端 `OFA_ADMIN_TOKEN` 是两套凭据（docs/ARCHITECTURE.md §6）。
@@ -82,10 +88,35 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
 
 
 def _mount_web(app: FastAPI, settings: Settings) -> None:
-    dist = Path(settings.web_dist)
-    if (dist / 'index.html').is_file():
-        app.mount('/', StaticFiles(directory=str(dist), html=True), name='web')
-        log.info('静态托管：%s', dist)
+    """SPA 托管：`/assets` 走静态文件，其余 GET 深链回退 `index.html`。
+
+    不能把 `StaticFiles(html=True)` 直接挂 `/`：那样 `/accounts`、`/tasks` 会
+    在静态目录里找不到文件并返回 404（web 联调实测），而不是交给前端路由。
+    `/api/*`、`/v1/*` 保持 JSON 语义，绝不回 HTML。
+    """
+    dist = Path(settings.web_dist).resolve()
+    index = dist / 'index.html'
+    if not index.is_file():
+        return
+    assets = dist / 'assets'
+    if assets.is_dir():
+        app.mount('/assets', StaticFiles(directory=str(assets)), name='assets')
+
+    @app.get('/{full_path:path}', include_in_schema=False)
+    def spa_fallback(full_path: str) -> FileResponse:
+        if full_path in ('api', 'v1') or full_path.startswith(('api/', 'v1/')):
+            raise ApiError(404, 'not_found', '接口不存在')
+        if full_path:
+            candidate = (dist / full_path).resolve()
+            try:
+                candidate.relative_to(dist)
+            except ValueError:
+                raise ApiError(404, 'not_found', '路径不存在') from None
+            if candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index)
+
+    log.info('静态托管：%s（SPA fallback，assets=%s）', dist, assets.is_dir())
 
 
 # `uvicorn ofa.main:app` 用；真正建库发生在 lifespan 里，import 本身无副作用。

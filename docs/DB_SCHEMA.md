@@ -236,3 +236,30 @@ CREATE TABLE schema_version (
 ```
 
 初始版本 `1`。迁移脚本放 `server/ofa/migrations/`，按编号执行，事务内失败回滚。
+
+## v2：会话关联
+
+```sql
+CREATE TABLE session_links (
+  id                  TEXT PRIMARY KEY,   -- link_<ulid>
+  client              TEXT NOT NULL,      -- workbuddy|ide|vscode
+  source_account_id   TEXT NOT NULL,
+  source_session_id   TEXT NOT NULL,
+  title               TEXT NOT NULL DEFAULT '',
+  baseline_hash       TEXT,
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  UNIQUE (client, source_account_id, source_session_id)
+);
+CREATE INDEX idx_session_links_client_updated ON session_links(client, updated_at DESC);
+
+CREATE TABLE session_link_copies (
+  link_id       TEXT NOT NULL REFERENCES session_links(id) ON DELETE CASCADE,
+  account_id    TEXT NOT NULL,
+  session_id    TEXT NOT NULL,
+  baseline_hash TEXT,
+  status        TEXT NOT NULL DEFAULT '',
+  updated_at    TEXT NOT NULL,
+  PRIMARY KEY (link_id, account_id)
+);
+```

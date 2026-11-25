@@ -25,8 +25,12 @@ EXPECTED_TABLES = {
     'usage_hourly',
     'settings',
     'audit_logs',
+    'session_links',
+    'session_link_copies',
     'schema_version',
 }
+
+SCHEMA_VERSION = 2
 
 
 def make_db(tmp_path) -> Database:
@@ -38,10 +42,10 @@ def make_db(tmp_path) -> Database:
 def test_migration_sets_version_and_creates_expected_tables(tmp_path) -> None:
     db = make_db(tmp_path)
     try:
-        assert db.schema_version() == 1
+        assert db.schema_version() == SCHEMA_VERSION
         tables = set(db.table_names())
         assert EXPECTED_TABLES <= tables
-        # 不建文档之外的表（例如 M2 的 sessions / session_links）
+        # 只建文档与迁移里明确写出的表
         assert tables - EXPECTED_TABLES <= {'sqlite_sequence'}
     finally:
         db.close()
@@ -51,7 +55,7 @@ def test_migration_is_idempotent(tmp_path) -> None:
     db = make_db(tmp_path)
     try:
         before = db.scalar('SELECT COUNT(*) FROM schema_version')
-        assert db.migrate() == 1
+        assert db.migrate() == SCHEMA_VERSION
         assert db.scalar('SELECT COUNT(*) FROM schema_version') == before
     finally:
         db.close()
@@ -143,5 +147,25 @@ def test_missing_account_raises_integrity_error(tmp_path) -> None:
                     "INSERT INTO account_secrets (account_id, cipher, format, updated_at)"
                     " VALUES ('acc_missing', X'00', 'json-v1', 'now')"
                 )
+    finally:
+        db.close()
+
+
+def test_session_link_copies_cascade_on_delete(tmp_path) -> None:
+    db = make_db(tmp_path)
+    try:
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO session_links (id, client, source_account_id, source_session_id,"
+                " title, created_at, updated_at)"
+                " VALUES ('link_1', 'workbuddy', 'acc_a', 's1', 't', 'now', 'now')"
+            )
+            conn.execute(
+                "INSERT INTO session_link_copies (link_id, account_id, session_id, status, updated_at)"
+                " VALUES ('link_1', 'acc_b', 's1-copy', 'pending', 'now')"
+            )
+        with db.write() as conn:
+            conn.execute("DELETE FROM session_links WHERE id = 'link_1'")
+        assert db.scalar('SELECT COUNT(*) FROM session_link_copies') == 0
     finally:
         db.close()

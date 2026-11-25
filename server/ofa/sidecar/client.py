@@ -20,6 +20,7 @@ from ..config import Settings
 _CODE_STATUS = {
     'switch_in_progress': 409,
     'session_copy_in_progress': 409,
+    'session_sync_in_progress': 409,
     'invalid_request': 422,
     'not_supported': 501,
     'job_not_found': 404,
@@ -32,6 +33,7 @@ _PASSTHROUGH_CODES = frozenset(
     {
         'switch_in_progress',
         'session_copy_in_progress',
+        'session_sync_in_progress',
         'session_not_found',
         'invalid_request',
         'not_supported',
@@ -76,7 +78,7 @@ def _map_error(status: int, body: Any) -> SidecarError:
     message = str(error.get('message') or f'sidecar 返回 HTTP {status}')
     details = error.get('details') if isinstance(error.get('details'), dict) else {}
 
-    if code in ('switch_in_progress', 'session_copy_in_progress'):
+    if code in ('switch_in_progress', 'session_copy_in_progress', 'session_sync_in_progress'):
         return SidecarError(code, message, status=409, details=details)
     if code in _PASSTHROUGH_CODES:
         return SidecarError(code, message, status=_CODE_STATUS.get(code, 502), details=details)
@@ -142,9 +144,12 @@ class SidecarClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        timeout: float | None = None,
     ) -> Any:
         try:
-            response = await self.client.request(method, path, params=params, json=json)
+            response = await self.client.request(
+                method, path, params=params, json=json, timeout=timeout
+            )
         except httpx.TimeoutException:
             raise unavailable('sidecar 响应超时') from None
         except httpx.HTTPError:
@@ -191,3 +196,13 @@ class SidecarClient:
         """提交会话复制（202 + jobId）；与切号共用一把闸门。"""
         body = await self._request('POST', '/sessions/copy', json=payload)
         return _job_id(body, '会话复制')
+
+    async def sync_sessions(
+        self,
+        payload: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """同步单个副本（同步返回 200 判定载荷，不是 job）。"""
+        body = await self._request('POST', '/sessions/sync', json=payload, timeout=timeout)
+        return body if isinstance(body, dict) else {}

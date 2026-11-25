@@ -199,7 +199,13 @@ Base URL：`http://127.0.0.1:7870`
 - `GET /api/sessions?client=workbuddy|ide|vscode&accountId=&roots=` → `{sessions:[{id,title,updatedAt,messageCount,bytes,workspace}], source, skipped?}`；uid/variant 由主服务从凭据与账号行补齐，`ide/vscode` 缺 uid 返回 422。
 - `GET /api/sessions/{client}/{sessionId}?accountId=` → 详情（标题、首条用户消息摘要、消息数）；不存在 404 `session_not_found`。
 - `POST /api/sessions/copy` → `202 {jobId}`，body `{client, fromAccountId, toAccountId, sessionIds:[], options:{restart}}`；job 结果含每会话 `{sourceId,newId,status,error?,workspace}` 与 `linkSuggestion {client,sourceAccountId,sourceSessionId,copies:[{accountId,sessionId,updatedAt}]}`。源会话不变，目标生成新 id，重复请求幂等返回 already。
-- 关联持久化与增量同步（`/api/session-links*`）在 M2 后段补充，当前 `linkSuggestion` 只随 job 返回。
+- 关联持久化与增量同步：
+  - `POST /api/session-links` `{client, sourceAccountId, sourceSessionId, title?, copies:[{accountId, sessionId, baselineHash?}]}` → 组对象；同源同客户端幂等（标题更新、副本合并）。
+  - `GET /api/session-links?client=` → `{links:[{id,client,sourceAccountId,sourceSessionId,title,baselineHash,createdAt,updatedAt,copies:[...]}]}`
+  - `DELETE /api/session-links/{id}` → 只删关联，不删会话
+  - `POST /api/session-links/{id}/sync` `{overwrite=false, targetAccountId?}` → 每副本 `{status,appended,overwritten,conflict?,newBaselineHash,error?}`；同步为同步 HTTP（单副本 60s 超时），成功回写 baseline。
+  - 复制任务完成且 sidecar 回执带 `linkSuggestion` 时自动建组，job 结果附 `links`。
+- `client` 取值 `workbuddy|ide|vscode`；`ide/vscode` 必须能从凭据解出 uid，否则 422。
 
 ## 4. 网关（M3）
 

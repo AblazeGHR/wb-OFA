@@ -356,3 +356,12 @@ def test_cli_sessions_copy_requires_sessions(use_api, capsys) -> None:
         cli.main(['sessions', 'copy', '--from', 'acc_1', '--to', 'acc_2', '--client', 'workbuddy'])
         == cli.EXIT_ERROR
     )
+
+
+def test_cli_sessions_accepts_vscode(use_api, capsys) -> None:
+    payload = {'sessions': [], 'source': {'client': 'vscode', 'accountId': ACCOUNT_ID, 'uid': 'u-1'}}
+    use_api(FakeApi({('GET', f'/api/sessions?client=vscode&accountId={ACCOUNT_ID}'): payload}))
+    assert (
+        cli.main(['sessions', 'list', '--client', 'vscode', '--account', ACCOUNT_ID]) == cli.EXIT_OK
+    )
+    assert 'client=vscode' in capsys.readouterr().out

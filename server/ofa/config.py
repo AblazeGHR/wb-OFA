@@ -30,6 +30,8 @@ DEFAULT_SIDECAR_READ_TIMEOUT_SEC = 30.0
 DEFAULT_SIDECAR_HEALTH_ATTEMPTS = 3
 DEFAULT_SWITCH_TIMEOUT_SEC = 600.0  # 单次切号上限 10 分钟（契约）
 DEFAULT_SWITCH_POLL_SEC = 0.4
+# 会话关联同步：单个副本的超时（sidecar 同步返回，多副本串行）
+DEFAULT_SESSION_SYNC_TIMEOUT_SEC = 60.0
 
 
 def default_sidecar_bin(repo_root: Path | None = None) -> Path:
@@ -135,6 +137,7 @@ class Settings:
     sidecar_health_attempts: int = DEFAULT_SIDECAR_HEALTH_ATTEMPTS
     switch_timeout_sec: float = DEFAULT_SWITCH_TIMEOUT_SEC
     switch_poll_sec: float = DEFAULT_SWITCH_POLL_SEC
+    session_sync_timeout_sec: float = DEFAULT_SESSION_SYNC_TIMEOUT_SEC
 
     # ── 派生路径 ──────────────────────────────────────────
     @property
@@ -199,6 +202,13 @@ class Settings:
             sidecar_autostart=_env_bool(environ, 'OFA_SIDECAR_AUTOSTART', True),
             switch_timeout_sec=float(
                 _env_int(environ, 'OFA_SWITCH_TIMEOUT', int(DEFAULT_SWITCH_TIMEOUT_SEC))
+            ),
+            session_sync_timeout_sec=float(
+                _env_int(
+                    environ,
+                    'OFA_SESSION_SYNC_TIMEOUT',
+                    int(DEFAULT_SESSION_SYNC_TIMEOUT_SEC),
+                )
             ),
         )
 

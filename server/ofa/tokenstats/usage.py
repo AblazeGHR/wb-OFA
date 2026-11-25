@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import base64
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +45,9 @@ WRITE_KEYS = (
 
 #: 小于该值的 timestamp 视为「秒」（毫秒时间戳在 2001 年后都 ≥ 1e12）。
 _SECONDS_CUTOFF = 100_000_000_000
+
+#: 时间字段候选：CLI 用 timestamp，IDE / 插件用 startedAt，会话级用 lastMessageAt/createdAt。
+TIMESTAMP_KEYS = ('timestamp', 'ts', 'startedAt', 'createdAt', 'lastMessageAt')
 
 
 @dataclass(frozen=True)
@@ -175,7 +180,11 @@ def extract_usage(record: Mapping[str, Any]) -> Usage | None:
 
 def extract_timestamp_ms(record: Mapping[str, Any]) -> int | None:
     """毫秒时间戳；支持数字/数字字符串/ISO 字符串，秒级自动换算。"""
-    raw = record.get('timestamp', record.get('ts'))
+    raw = None
+    for key in TIMESTAMP_KEYS:
+        if key in record and record.get(key) is not None:
+            raw = record[key]
+            break
     if raw is None:
         return None
     value: float | None = None
@@ -206,14 +215,18 @@ def local_day(timestamp_ms: int) -> str:
     return datetime.fromtimestamp(timestamp_ms / 1000).strftime('%Y-%m-%d')
 
 
+MODEL_KEYS = ('model', 'modelId', 'selectedModelId')
+
+
 def extract_model(record: Mapping[str, Any]) -> str:
+    """模型名：`providerData.*` 优先，其次请求/会话上的扁平字段。取不到返回未知模型。"""
     provider = record.get('providerData')
-    for candidate in (
-        provider.get('model') if isinstance(provider, Mapping) else None,
-        record.get('model'),
-    ):
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()[:120]
+    containers = [provider, record] if isinstance(provider, Mapping) else [record]
+    for container in containers:
+        for key in MODEL_KEYS:
+            candidate = container.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()[:120]
     return UNKNOWN_MODEL
 
 
@@ -250,3 +263,40 @@ def extract_session_id(record: Mapping[str, Any], fallback: str) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()[:120]
     return fallback
+
+
+def decode_workspace_name(name: Any) -> str | None:
+    """把 genie-history 的工作区目录名（base64 形态）反解成**项目名**。
+
+    - 支持标准 / URL-safe 字母表，以及 `_`↔`/`、`-`↔`+` 的变体（扩展用目录名
+      承载绝对路径，Windows 的 `:` 与分隔符在编码后可能被替换）；
+    - 只取 basename，再做与其它来源相同的脱敏；解不出来或结果不安全返回 None
+      （调用方保持「未知项目」），**绝不返回完整路径**。
+    """
+    text = (name or '').strip() if isinstance(name, str) else ''
+    if not text or len(text) > 512 or any(ord(ch) < 0x20 for ch in text):
+        return None
+    candidates = [text]
+    if '_' in text or '-' in text:
+        candidates.append(text.replace('_', '/').replace('-', '+'))
+        candidates.append(text.replace('_', '/'))
+        candidates.append(text.replace('_', '+'))
+    for candidate in candidates:
+        padded = candidate + '=' * (-len(candidate) % 4)
+        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                raw = decoder(padded, validate=False)
+            except Exception:  # noqa: BLE001 - 任意非法 base64 都换个候选继续
+                continue
+            try:
+                decoded = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                continue
+            decoded = decoded.strip().strip('/\\')
+            if not decoded or any(ord(ch) < 0x20 for ch in decoded):
+                continue
+            base = re.split(r'[/\\]', decoded)[-1].strip()
+            project = sanitize_project(base)
+            if project != UNKNOWN_PROJECT:
+                return project
+    return None

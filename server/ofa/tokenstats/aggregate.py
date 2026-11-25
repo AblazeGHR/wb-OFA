@@ -144,7 +144,14 @@ def _top(groups: Mapping[str, Counter], limit: int) -> list[dict[str, Any]]:
     return [{'key': key, **counters_dict(counter)} for key, counter in ordered[:limit]]
 
 
-def build_overview(snapshot: Snapshot, days: int, *, today: date | None = None, top: int = 20) -> dict[str, Any]:
+def build_overview(
+    snapshot: Snapshot,
+    days: int,
+    *,
+    today: date | None = None,
+    top: int = 20,
+    source_status: Iterable[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     window = range_days(days, today=today)
     totals = _sum_days(snapshot.by_day, window)
     per_source: dict[str, Counter] = {}
@@ -161,6 +168,33 @@ def build_overview(snapshot: Snapshot, days: int, *, today: date | None = None, 
                 'parseErrors': snapshot.source_errors.get(source, 0),
             }
         )
+    # 所有**已配置**的来源都要出现在 overview 里（无数据时给零行）：
+    # 运营需要看到「vscode 已配置但本机没有可用数据」，而不是来源直接消失。
+    if source_status:
+        known = {row['key'] for row in source_rows}
+        by_key = {row['key']: row for row in source_rows}
+        for status in source_status:
+            key = str(status.get('key') or '')
+            if not key:
+                continue
+            if key in known:
+                by_key[key]['supported'] = bool(status.get('supported'))
+                by_key[key]['reason'] = status.get('reason') or ''
+                continue
+            source_rows.append(
+                {
+                    'key': key,
+                    **counters_dict(Counter()),
+                    'files': int(status.get('files') or 0),
+                    'parseErrors': int(status.get('errors') or 0),
+                    'supported': bool(status.get('supported')),
+                    'reason': status.get('reason') or '',
+                }
+            )
+    else:
+        for row in source_rows:
+            row.setdefault('supported', True)
+            row.setdefault('reason', '')
     models = _sum_nested(snapshot.by_day_model, window)
     projects = _sum_nested(snapshot.by_day_project, window)
     return {

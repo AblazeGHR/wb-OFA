@@ -224,3 +224,58 @@ describe('鉴权头', () => {
     expect(headers.Authorization).toBe('Bearer dummy-admin-token')
   })
 })
+
+describe('设置与签到接口', () => {
+  const settingsFixture = {
+    scheduler: {
+      checkin: { enabled: true, times: ['09:00'] },
+      keepalive: { enabled: true, times: ['22:00'] },
+      active: { enabled: false, times: ['10:00'] },
+    },
+    credits: { cacheTtlSec: 60, staleSec: 300 },
+  }
+
+  it('getSettings 解析顶层 scheduler / credits', async () => {
+    stubResponse(200, settingsFixture)
+
+    const settings = await api.getSettings()
+
+    expect(settings.scheduler.checkin.times).toEqual(['09:00'])
+    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+  })
+
+  it('updateSettings 只发送传入的嵌套字段', async () => {
+    const { calls } = stubResponse(200, {
+      ...settingsFixture,
+      credits: { cacheTtlSec: 120, staleSec: 300 },
+    })
+
+    const result = await api.updateSettings({ credits: { cacheTtlSec: 120 } })
+
+    expect(calls[0][0]).toBe('/api/settings')
+    expect(calls[0][1]?.method).toBe('PUT')
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ credits: { cacheTtlSec: 120 } })
+    expect(result.credits.cacheTtlSec).toBe(120)
+  })
+
+  it('签到接口命中单账号与全部路径，且不带请求体', async () => {
+    const { calls } = stubResponse(202, { jobId: 'job_9' })
+
+    await api.checkinAccount('acc_1')
+    expect(calls[0][0]).toBe('/api/accounts/acc_1/checkin')
+    expect(calls[0][1]?.method).toBe('POST')
+    expect(calls[0][1]?.body).toBeUndefined()
+
+    await api.checkinAll()
+    expect(calls[1][0]).toBe('/api/accounts/checkin')
+    expect(calls[1][1]?.method).toBe('POST')
+  })
+
+  it('listCheckinLogs 只拼接 accountId 与 limit', async () => {
+    const { calls } = stubResponse(200, { logs: [] })
+
+    await api.listCheckinLogs({ accountId: 'acc_1', limit: 20 })
+
+    expect(calls[0][0]).toBe('/api/checkin/logs?accountId=acc_1&limit=20')
+  })
+})

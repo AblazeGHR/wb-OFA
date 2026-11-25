@@ -1,14 +1,15 @@
-import { useTheme } from '../../lib/theme'
 import { isMockEnabled } from '../../lib/mock'
+import { THEME_MODE_LABEL, useTheme } from '../../lib/theme'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { IconMoon, IconSun } from '../ui/icons'
 import { ServiceStatus } from '../../features/system/ServiceStatus'
 
-/** 顶栏：左侧服务状态，右侧 mock 标记与深浅色切换。 */
+/** 顶栏：左侧服务状态，右侧 mock 标记与主题三态切换（浅色 → 夜晚 → 跟随系统）。 */
 export function TopBar() {
-  const { theme, toggle } = useTheme()
+  const { mode, effective, cycle } = useTheme()
   const mock = isMockEnabled()
+  const label = `主题：${THEME_MODE_LABEL[mode]}，点击切换`
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/80 px-4 backdrop-blur lg:px-6 dark:border-slate-800 dark:bg-slate-900/80">
@@ -25,11 +26,15 @@ export function TopBar() {
         <Button
           variant="ghost"
           size="sm"
-          onClick={toggle}
-          aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          onClick={cycle}
+          aria-label={label}
+          title={label}
+          data-testid="theme-toggle"
+          data-theme-mode={mode}
+          data-theme-effective={effective}
         >
-          {theme === 'dark' ? <IconSun /> : <IconMoon />}
+          {effective === 'night' ? <IconSun /> : <IconMoon />}
+          <span className="hidden sm:inline">{THEME_MODE_LABEL[mode]}</span>
         </Button>
       </div>
     </header>

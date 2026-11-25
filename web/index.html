@@ -4,20 +4,34 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>OFA · 账号中心</title>
     <script>
-      // 首帧前确定主题，避免深浅色切换时闪白
+      // 首帧前应用主题，避免闪白；解析规则与 src/lib/theme.ts 保持一致
       (function () {
+        var root = document.documentElement;
+        var prefersNight = false;
+        try {
+          prefersNight = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch (error) {
+          prefersNight = false;
+        }
+        var mode = 'system';
         try {
           var stored = localStorage.getItem('ofa.theme');
-          var dark = stored
-            ? stored === 'dark'
-            : window.matchMedia('(prefers-color-scheme: dark)').matches;
-          document.documentElement.classList.toggle('dark', dark);
+          if (stored === 'light' || stored === 'night' || stored === 'system') {
+            mode = stored;
+          } else if (stored === 'dark') {
+            mode = 'night'; // 旧版本只有 light/dark 两态，这里迁移
+          }
         } catch (error) {
-          /* 隐私模式下 localStorage 不可用时保持默认浅色 */
+          /* 隐私模式：按 system 处理 */
         }
+        var night = mode === 'night' || (mode === 'system' && prefersNight);
+        root.classList.toggle('night', night);
+        root.style.colorScheme = night ? 'dark' : 'light';
       })();
     </script>
   </head>

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountsPage from './AccountsPage'
 import { ToastProvider } from '../ui/toast'
-import { resetMock, mockAccounts } from '../../lib/mock'
+import { resetMock, mockAccounts, mockCheckinLogs, mockRequests } from '../../lib/mock'
 
 function renderAccountsPage() {
   const queryClient = new QueryClient({
@@ -162,5 +162,54 @@ describe('账号页 · 删除', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
     expect(screen.getByTestId('account-card-acc_mock_cn_01')).toBeInTheDocument()
+  })
+})
+
+describe('账号页 · 签到', () => {
+  it('单账号签到走单账号接口并在卡片上显示进度', async () => {
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByTestId('checkin-acc_mock_cn_01'))
+
+    await waitFor(() => {
+      const posts = mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/accounts/acc_mock_cn_01/checkin',
+      )
+      expect(posts).toHaveLength(1)
+    })
+
+    await waitFor(
+      () => expect(within(card).getByText('签到完成 1 / 1')).toBeInTheDocument(),
+      { timeout: 8_000 },
+    )
+  })
+
+  it('全部签到完成后账号回源，并写入任务日志', async () => {
+    const target = mockAccounts().find((account) => account.id === 'acc_mock_cn_02')
+    if (!target) throw new Error('缺少样例账号')
+    resetMock({ enabled: true, latencyMs: 0, accounts: [target] })
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_02')
+    expect(within(card).getByText('未签到')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('checkin-all'))
+
+    await waitFor(
+      () => {
+        const refreshed = screen.getByTestId('account-card-acc_mock_cn_02')
+        expect(within(refreshed).queryByText('未签到')).not.toBeInTheDocument()
+      },
+      { timeout: 8_000 },
+    )
+
+    const logs = mockCheckinLogs()
+    const latest = logs.at(-1)
+    expect(latest?.accountId).toBe('acc_mock_cn_02')
+    expect(latest?.kind).toBe('checkin')
+    expect(latest?.status).toBe('ok')
+
+    expect(await screen.findByTestId('checkin-job-banner')).toHaveTextContent('签到完成')
   })
 })

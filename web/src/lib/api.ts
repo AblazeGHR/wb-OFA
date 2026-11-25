@@ -3,6 +3,7 @@ import type {
   Account,
   AccountsSnapshot,
   ApiErrorBody,
+  CheckinLogsResponse,
   Health,
   Job,
   JobAccepted,
@@ -11,6 +12,8 @@ import type {
   LoginFlow,
   LoginStartRequest,
   LoginStartResponse,
+  Settings,
+  SettingsPatch,
   Variant,
 } from './types'
 
@@ -210,6 +213,35 @@ export const api = {
   ): Promise<JobsResponse> {
     const query = toQueryString({ status: params.status, limit: params.limit })
     return request<JobsResponse>(`/api/jobs${query}`, { signal })
+  },
+
+  /** GET /api/settings —— 顶层 {scheduler, credits}，不包 settings。 */
+  getSettings(signal?: AbortSignal): Promise<Settings> {
+    return request<Settings>('/api/settings', { signal })
+  },
+
+  /** PUT /api/settings —— 只提交要改的段/字段，返回完整配置；非法值 422。 */
+  updateSettings(patch: SettingsPatch, signal?: AbortSignal): Promise<Settings> {
+    return request<Settings>('/api/settings', { method: 'PUT', body: patch, signal })
+  },
+
+  /** GET /api/checkin/logs —— 只支持 accountId + limit（1..500，默认 50）。 */
+  listCheckinLogs(
+    params: { accountId?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CheckinLogsResponse> {
+    const query = toQueryString({ accountId: params.accountId, limit: params.limit })
+    return request<CheckinLogsResponse>(`/api/checkin/logs${query}`, { signal })
+  },
+
+  /** POST /api/accounts/{id}/checkin —— 202 + jobId，任务类型 checkin.run。 */
+  checkinAccount(id: string, signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>(`${accountPath(id)}/checkin`, { method: 'POST', signal })
+  },
+
+  /** POST /api/accounts/checkin —— 全部账号签到，job.total 为账号数。 */
+  checkinAll(signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/accounts/checkin', { method: 'POST', signal })
   },
 }
 

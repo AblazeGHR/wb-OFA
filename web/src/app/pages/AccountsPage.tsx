@@ -1,25 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { describeError } from '../../lib/api'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
-import {
-  formatJobProgress,
-  formatRelative,
-  isTerminalJobStatus,
-  jobErrorMessage,
-} from '../../lib/format'
+import { formatRelative } from '../../lib/format'
 import type { Account } from '../../lib/types'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { AccountsSkeleton } from '../ui/Skeleton'
-import { useToast } from '../ui/toast'
-import { IconAlert, IconGrid, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
+import { IconAlert, IconCheck, IconGrid, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
 import { AccountCard } from '../../features/accounts/AccountCard'
 import { AccountTable } from '../../features/accounts/AccountTable'
 import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog'
 import { useAccounts } from '../../features/accounts/queries'
-import { useCreditRefreshJob } from '../../features/accounts/useCreditRefreshJob'
 import { LoginDialog } from '../../features/auth/LoginDialog'
+import { JobProgressBanner } from '../../features/jobs/JobProgressBanner'
+import { useAccountJob } from '../../features/jobs/useAccountJob'
+import { useJobToast, useStartErrorToast } from '../../features/jobs/useJobToast'
 
 type ViewMode = 'cards' | 'table'
 
@@ -41,41 +37,21 @@ function persistViewMode(mode: ViewMode): void {
   }
 }
 
-/** 账号页（M1）：卡片/表格切换、扫码登录、单账号与全部积分刷新、删除。 */
+/** 账号页（M1+）：卡片/表格切换、扫码登录、积分刷新与签到、删除。 */
 export default function AccountsPage() {
   const { data, isPending, isError, error, refetch, isFetching } = useAccounts()
   const [view, setView] = useState<ViewMode>(readViewMode)
   const [loginOpen, setLoginOpen] = useState(false)
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null)
-  const refreshAll = useCreditRefreshJob()
-  const toast = useToast()
+  const refreshAll = useAccountJob('credits')
+  const checkinAll = useAccountJob('checkin')
   const now = useNow()
-  const toastedJobRef = useRef<string | null>(null)
 
   const accounts = data?.accounts ?? []
-  const job = refreshAll.job
-  const jobRunning = job !== null && !isTerminalJobStatus(job.status)
-  const progressPercent =
-    job && job.total > 0 ? Math.min(100, Math.round((job.progress / job.total) * 100)) : 0
-  const jobId = job?.id ?? null
-  const jobStatus = job?.status ?? null
-  const jobProgressLabel = job ? formatJobProgress(job) : ''
-  const jobFailure = job ? jobErrorMessage(job) : ''
 
-  useEffect(() => {
-    if (!jobId || !jobStatus || !isTerminalJobStatus(jobStatus)) return
-    if (toastedJobRef.current === jobId) return
-    toastedJobRef.current = jobId
-    if (jobStatus === 'done') {
-      toast.push(`积分刷新完成（${jobProgressLabel}）`, 'success')
-    } else if (jobStatus === 'error') {
-      toast.push(jobFailure, 'error')
-    }
-  }, [jobId, jobStatus, jobProgressLabel, jobFailure, toast])
-
-  useEffect(() => {
-    if (refreshAll.startError) toast.push(refreshAll.startError, 'error')
-  }, [refreshAll.startError, toast])
+  useJobToast(refreshAll.job, '积分刷新完成')
+  useJobToast(checkinAll.job, '签到完成')
+  useStartErrorToast(refreshAll.startError ?? checkinAll.startError)
 
   const changeView = (mode: ViewMode) => {
     setView(mode)
@@ -149,6 +125,17 @@ export default function AccountsPage() {
             刷新全部积分
           </Button>
 
+          <Button
+            variant="secondary"
+            loading={checkinAll.isRunning}
+            disabled={accounts.length === 0}
+            onClick={() => checkinAll.start()}
+            data-testid="checkin-all"
+          >
+            <IconCheck />
+            全部签到
+          </Button>
+
           <Button variant="primary" onClick={() => setLoginOpen(true)} data-testid="add-account">
             <IconPlus />
             添加账号
@@ -156,41 +143,24 @@ export default function AccountsPage() {
         </div>
       </div>
 
-      {job ? (
-        <div
-          className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          role="status"
-          aria-live="polite"
-        >
-          <div className="flex items-center justify-between gap-3 text-xs">
-            <span className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-              {jobRunning
-                ? job.message || '正在刷新积分'
-                : job.status === 'done'
-                  ? `积分刷新完成（${formatJobProgress(job)}）`
-                  : jobErrorMessage(job)}
-            </span>
-            <span className="shrink-0 tabular-nums text-slate-400 dark:text-slate-500">
-              {formatJobProgress(job)}
-            </span>
-          </div>
-          <div
-            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={job.total || 1}
-            aria-valuenow={job.progress}
-            aria-label="积分刷新进度"
-          >
-            <div
-              className={cn(
-                'h-full rounded-full transition-[width] duration-300',
-                job.status === 'error' ? 'bg-rose-500' : 'bg-indigo-500',
-              )}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-        </div>
+      {refreshAll.job ? (
+        <JobProgressBanner
+          job={refreshAll.job}
+          ariaLabel="积分刷新进度"
+          runningLabel="正在刷新积分"
+          doneLabel="积分刷新完成"
+          testId="credits-job-banner"
+        />
+      ) : null}
+
+      {checkinAll.job ? (
+        <JobProgressBanner
+          job={checkinAll.job}
+          ariaLabel="签到进度"
+          runningLabel="正在签到"
+          doneLabel="签到完成"
+          testId="checkin-job-banner"
+        />
       ) : null}
 
       {isError ? (
@@ -244,7 +214,7 @@ export default function AccountsPage() {
       ) : null}
 
       <p className="text-[11px] text-slate-400 dark:text-slate-500">
-        界面不展示 token；账号凭据以 DPAPI 加密存放在本机。积分数据超过 5 分钟未刷新会标记为已过期。
+        界面不展示 token；账号凭据以 DPAPI 加密存放在本机。积分超过设置里的缓存有效期（默认 5 分钟）未刷新会标记为已过期，签到结果见任务记录。
       </p>
 
       <LoginDialog open={loginOpen} onClose={() => setLoginOpen(false)} />

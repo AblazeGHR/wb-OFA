@@ -2,12 +2,13 @@ import { lazy } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './app/layout/AppShell'
 
-// 路由级代码分割：首屏只下载壳 + 账号页，占位页各成 chunk
+// 路由级代码分割：首屏只下载壳 + 账号页，其余页面各自成 chunk
 const AccountsPage = lazy(() => import('./app/pages/AccountsPage'))
+const TasksPage = lazy(() => import('./app/pages/TasksPage'))
+const SettingsPage = lazy(() => import('./app/pages/SettingsPage'))
 const GatewayPage = lazy(() => import('./app/pages/GatewayPage'))
 const LogsPage = lazy(() => import('./app/pages/LogsPage'))
 const StatsPage = lazy(() => import('./app/pages/StatsPage'))
-const SettingsPage = lazy(() => import('./app/pages/SettingsPage'))
 
 export default function App() {
   return (
@@ -15,6 +16,7 @@ export default function App() {
       <Route element={<AppShell />}>
         <Route index element={<Navigate to="/accounts" replace />} />
         <Route path="accounts" element={<AccountsPage />} />
+        <Route path="tasks" element={<TasksPage />} />
         <Route path="gateway" element={<GatewayPage />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="stats" element={<StatsPage />} />

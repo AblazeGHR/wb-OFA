@@ -6,30 +6,41 @@ import {
   statusLabel,
   variantLabel,
 } from '../../lib/format'
-import type { Account } from '../../lib/types'
+import type { Account, Job } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
-import { IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
+import { IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
 import { CreditsMeter } from './CreditsMeter'
 import { accountInitials, statusTone } from './presentation'
-import { useCreditRefreshJob } from './useCreditRefreshJob'
+import { useAccountJob } from '../jobs/useAccountJob'
 
 export interface AccountCardProps {
   account: Account
   onDelete: (account: Account) => void
 }
 
+function jobLine(job: Job | null, doneLabel: string, runningLabel: string): string | null {
+  if (!job) return null
+  if (!isTerminalJobStatus(job.status)) {
+    return `${job.message || runningLabel} ${formatJobProgress(job)}`
+  }
+  if (job.status === 'done') return `${doneLabel} ${formatJobProgress(job)}`
+  return jobErrorMessage(job)
+}
+
 /** 账号卡片视图：一屏能看全昵称、版本、状态、积分与数据新鲜度。 */
 export function AccountCard({ account, onDelete }: AccountCardProps) {
-  const refresh = useCreditRefreshJob()
-  const job = refresh.job
-  const running = refresh.isRunning
-  const finished = job !== null && isTerminalJobStatus(job.status)
+  const refresh = useAccountJob('credits')
+  const checkin = useAccountJob('checkin')
+
+  const creditsLine = jobLine(refresh.job, '积分已更新', '刷新中')
+  const checkinLine = jobLine(checkin.job, '签到完成', '签到中')
+  const displayName = account.nickname || account.id
 
   return (
     <article
       data-testid={`account-card-${account.id}`}
-      aria-busy={running}
+      aria-busy={refresh.isRunning || checkin.isRunning}
       className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="flex items-start gap-3">
@@ -73,21 +84,19 @@ export function AccountCard({ account, onDelete }: AccountCardProps) {
         </div>
       </dl>
 
-      {job ? (
-        <p
-          role="status"
-          className="mt-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400"
-        >
-          {finished
-            ? job.status === 'done'
-              ? `积分已更新 ${formatJobProgress(job)}`
-              : jobErrorMessage(job)
-            : `${job.message || '刷新中'} ${formatJobProgress(job)}`}
+      {creditsLine ? (
+        <p role="status" className="mt-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+          {creditsLine}
         </p>
       ) : null}
-      {refresh.startError ? (
+      {checkinLine ? (
+        <p role="status" className="mt-1 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+          {checkinLine}
+        </p>
+      ) : null}
+      {refresh.startError || checkin.startError ? (
         <p role="alert" className="mt-2 text-[11px] text-rose-600 dark:text-rose-400">
-          {refresh.startError}
+          {refresh.startError ?? checkin.startError}
         </p>
       ) : null}
 
@@ -95,18 +104,32 @@ export function AccountCard({ account, onDelete }: AccountCardProps) {
         <Button
           size="sm"
           variant="secondary"
-          className="flex-1"
-          loading={running}
+          className="flex-1 whitespace-nowrap"
+          loading={refresh.isRunning}
           onClick={() => refresh.start(account.id)}
-          aria-label={`刷新 ${account.nickname || account.id} 的积分`}
+          aria-label={`刷新 ${displayName} 的积分`}
         >
-          {running ? <IconSpinner /> : <IconRefresh />}
+          {refresh.isRunning ? <IconSpinner /> : <IconRefresh />}
           刷新积分
         </Button>
         <Button
           size="sm"
+          variant="secondary"
+          className="flex-1 whitespace-nowrap"
+          loading={checkin.isRunning}
+          onClick={() => checkin.start(account.id)}
+          aria-label={`签到 ${displayName}`}
+          title="立即签到"
+          data-testid={`checkin-${account.id}`}
+        >
+          {checkin.isRunning ? <IconSpinner /> : <IconCheck />}
+          签到
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
-          aria-label={`删除 ${account.nickname || account.id}`}
+          className="shrink-0"
+          aria-label={`删除 ${displayName}`}
           title="删除账号"
           onClick={() => onDelete(account)}
         >

@@ -12,13 +12,13 @@ import {
 import type { Account } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
-import { IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
+import { IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
 import { statusTone } from './presentation'
-import { useCreditRefreshJob } from './useCreditRefreshJob'
+import { useAccountJob } from '../jobs/useAccountJob'
 
 /** 表头与行共用同一套网格，改列宽只改这一处。 */
 export const TABLE_GRID =
-  'grid grid-cols-[minmax(150px,2.2fr)_84px_100px_minmax(112px,1.2fr)_104px_132px_104px_96px] items-center gap-3 px-4'
+  'grid grid-cols-[minmax(150px,2.2fr)_84px_100px_minmax(112px,1.2fr)_104px_132px_104px_132px] items-center gap-3 px-4'
 
 const ROW_HEIGHT = 64
 /** 超过 100 行启用虚拟滚动（ARCHITECTURE §5）。 */
@@ -33,7 +33,9 @@ interface RowProps {
 
 function AccountTableRow({ account, onDelete }: RowProps) {
   const now = useNow()
-  const refresh = useCreditRefreshJob()
+  const refresh = useAccountJob('credits')
+  const checkin = useAccountJob('checkin')
+  const busy = refresh.isRunning || checkin.isRunning
   const credits = account.credits
   const needsAttention = !credits || credits.stale || Boolean(credits.error)
 
@@ -44,7 +46,7 @@ function AccountTableRow({ account, onDelete }: RowProps) {
       className={cn(
         TABLE_GRID,
         'h-16 border-t border-slate-100 text-sm dark:border-slate-800',
-        refresh.isRunning && 'bg-indigo-50/40 dark:bg-indigo-500/5',
+        busy && 'bg-indigo-50/40 dark:bg-indigo-500/5',
       )}
     >
       <div role="cell" className="min-w-0">
@@ -101,6 +103,17 @@ function AccountTableRow({ account, onDelete }: RowProps) {
           onClick={() => refresh.start(account.id)}
         >
           {refresh.isRunning ? <IconSpinner /> : <IconRefresh />}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={checkin.isRunning}
+          aria-label={`签到 ${account.nickname || account.id}`}
+          title="立即签到"
+          data-testid={`checkin-${account.id}`}
+          onClick={() => checkin.start(account.id)}
+        >
+          {checkin.isRunning ? <IconSpinner /> : <IconCheck />}
         </Button>
         <Button
           size="sm"
@@ -163,7 +176,7 @@ export function AccountTable({ accounts, onDelete }: AccountTableProps) {
         className="max-h-[calc(100vh-16rem)] overflow-auto scrollbar-thin"
         data-testid="account-table-scroll"
       >
-        <div className="min-w-[1000px]">
+        <div className="min-w-[1040px]">
           <TableHeader />
 
           {virtualize ? (

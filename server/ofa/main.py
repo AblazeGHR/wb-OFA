@@ -18,6 +18,7 @@ from .api import checkin as checkin_api
 from .api import gateway_admin as api_gateway_admin
 from .api import health as health_api
 from .api import jobs as jobs_api
+from .api import rotate as rotate_api
 from .api import settings as settings_api
 from .api import switch as switch_api
 from .api.deps import require_admin
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
     app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
     app.include_router(switch_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(rotate_api.router, prefix='/api', dependencies=guarded)
 
     # 网关管理面（密钥/日志/统计/模型/测试台）：独立模块，统一挂 /api + 管理端鉴权。
     app.include_router(api_gateway_admin.router, prefix='/api', dependencies=guarded)

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from .accounts.checkin import CheckinService
 from .accounts.login import LoginService
 from .accounts.refresh import TokenRefresher
+from .accounts.rotate import RotateService
 from .accounts.store import AccountStore
 from .config import Settings
 from .db import Database
@@ -39,6 +40,7 @@ class Runtime:
     settings_store: SettingsStore
     refresher: TokenRefresher
     checkin: CheckinService
+    rotate: RotateService
     tasks: TaskService
     scheduler: Scheduler
     locks: AccountLocks
@@ -74,11 +76,14 @@ class Runtime:
             CheckinClient(settings, auth),
             locks,
         )
-        tasks = TaskService(jobs, store, checkin, refresher, locks)
-        scheduler = Scheduler(tasks, settings_store, jobs)
         gateway = GatewayService.create(settings, db, store)
         sidecar = SidecarClient(settings)
         sidecar_supervisor = SidecarSupervisor(settings, sidecar)
+        rotate = RotateService(
+            store, settings, settings_store, credits, jobs, sidecar, sidecar_supervisor
+        )
+        tasks = TaskService(jobs, store, checkin, refresher, locks, rotate=rotate)
+        scheduler = Scheduler(tasks, settings_store, jobs)
         return cls(
             settings=settings,
             db=db,
@@ -90,6 +95,7 @@ class Runtime:
             settings_store=settings_store,
             refresher=refresher,
             checkin=checkin,
+            rotate=rotate,
             tasks=tasks,
             scheduler=scheduler,
             locks=locks,

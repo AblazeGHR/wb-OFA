@@ -612,6 +612,59 @@ def cmd_sessions_copy(args: argparse.Namespace, settings: Settings, as_json: boo
     return EXIT_OK
 
 
+def cmd_rotate_status(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.get('/api/rotate/status')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    print(f"enabled={payload.get('enabled')}  strategy={payload.get('strategy')}")
+    print(
+        f"nextRunAt={payload.get('nextRunAt') or '-'}  "
+        f"lastRunAt={payload.get('lastRunAt') or '-'}"
+    )
+    last = payload.get('lastResult') or {}
+    if last:
+        account = last.get('account') or {}
+        line = f"上次结果：{last.get('status') or '-'}（{last.get('reason') or '-'}）"
+        if account.get('id'):
+            line += f"  account={account.get('id')} {account.get('uidMasked') or ''}"
+        if 'restartRequired' in last:
+            line += f"  restartRequired={last.get('restartRequired')}"
+        print(line)
+    return EXIT_OK
+
+
+def cmd_rotate_run_now(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        accepted = api.post('/api/rotate/run-now')
+        job_id = accepted.get('jobId', '')
+        if not as_json:
+            print(f'轮换任务：{job_id}（等待完成…）')
+        job = _wait_job(api, job_id, timeout=660.0)
+
+    if as_json:
+        _print_json({'job': job})
+    if job.get('status') == 'error':
+        error = job.get('error') or {}
+        print(f"轮换失败：{error.get('message') or job.get('message')}", file=sys.stderr)
+        return EXIT_ERROR
+    result = job.get('result') or {}
+    if not as_json:
+        print(f"轮换结果：{result.get('status') or '-'}（{result.get('reason') or '-'}）")
+        account = result.get('account') or {}
+        if account.get('id'):
+            print(
+                f"  账号：{account.get('id')} {account.get('nickname') or '-'} "
+                f"{account.get('uidMasked') or ''} 余额={account.get('remaining')}"
+            )
+        if result.get('restartRequired'):
+            print('  CLI 需要重启后才生效（未自动重启）')
+        if result.get('message'):
+            print(f"  {result.get('message')}")
+    return EXIT_OK
+
+
 def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     import uvicorn
 
@@ -695,6 +748,11 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_copy.add_argument('--no-restart', action='store_true', help='复制后不重启客户端')
     sessions_copy.add_argument('--roots', default=None, help='数据根覆盖（分号/逗号分隔，沙箱用）')
 
+    rotate = sub.add_parser('rotate', help='自动轮换（CodeBuddy CLI 默认账号）')
+    rotate_sub = rotate.add_subparsers(dest='rotate_command', required=True)
+    rotate_sub.add_parser('status', help='轮换状态与上次结果')
+    rotate_sub.add_parser('run-now', help='立即执行一次轮换')
+
     serve = sub.add_parser('serve', help='启动本地服务')
     serve.add_argument('--host', default=None, help='监听地址（默认 127.0.0.1）')
     serve.add_argument('--port', type=int, default=None, help='监听端口（默认 7870）')
@@ -716,6 +774,8 @@ _HANDLERS = {
     ('switch', None): cmd_switch,
     ('sessions', 'list'): cmd_sessions_list,
     ('sessions', 'copy'): cmd_sessions_copy,
+    ('rotate', 'status'): cmd_rotate_status,
+    ('rotate', 'run-now'): cmd_rotate_run_now,
     ('serve', None): cmd_serve,
 }
 
@@ -735,6 +795,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         or getattr(args, 'tasks_command', None)
         or getattr(args, 'settings_command', None)
         or getattr(args, 'sessions_command', None)
+        or getattr(args, 'rotate_command', None)
     )
     key = (getattr(args, 'command', None), sub_command)
     handler = _HANDLERS.get(key)

@@ -40,7 +40,8 @@
 //!   目标将被覆盖的内容先进**内存**还原点（不写 `~/.wb-switch`、不写客户端外的目录）。
 //! - 不碰 `~/.wb-switch`：不写关联表/基线/操作日志/备份目录。
 
-pub mod ide;
+pub mod history;
+pub mod sync;
 pub mod workbuddy;
 
 use std::path::PathBuf;
@@ -49,6 +50,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use wb_switch_core::modules::variant::WbVariant;
+use wb_switch_core::modules::vscode_session::{CODEBUDDY_IDE_STORE, VSCODE_STORE};
 
 use crate::logging;
 use crate::switch::RunError;
@@ -61,6 +63,7 @@ pub const JOB_KIND_COPY: &str = "session.copy";
 pub enum Client {
     Workbuddy,
     Ide,
+    Vscode,
 }
 
 impl Client {
@@ -68,6 +71,7 @@ impl Client {
         match raw.trim().to_ascii_lowercase().as_str() {
             "workbuddy" | "wb" | "desktop" => Some(Self::Workbuddy),
             "ide" | "codebuddy_ide" | "codebuddy-ide" => Some(Self::Ide),
+            "vscode" | "vscode_ext" | "vscode-ext" => Some(Self::Vscode),
             _ => None,
         }
     }
@@ -76,17 +80,25 @@ impl Client {
         match self {
             Self::Workbuddy => "workbuddy",
             Self::Ide => "ide",
+            Self::Vscode => "vscode",
         }
     }
 
-    /// 本片是否支持会话读取/复制（VS Code 插件留到下一片）。
-    pub fn supported(self) -> bool {
+    /// 该客户端的会话存储描述符（history 树类客户端才有；WorkBuddy 用 SQLite + JSONL）。
+    pub(crate) fn store_spec(self) -> Option<wb_switch_core::modules::vscode_session::SessionStoreSpec> {
         match self {
-            // WorkBuddy：SQLite + JSONL，跨平台。
-            Self::Workbuddy => true,
-            // IDE：目录树 + JSON 索引，Windows 为第一优先平台。
-            Self::Ide => cfg!(windows),
+            Self::Ide => Some(CODEBUDDY_IDE_STORE),
+            Self::Vscode => Some(VSCODE_STORE),
+            Self::Workbuddy => None,
         }
+    }
+
+    /// 是否支持会话读取/复制。
+    ///
+    /// 三端都是「文件 + SQLite」操作，不需要 Safe Storage，因此跨平台可用
+    /// （与「切号」不同——切号写加密登录态，只在 Windows 实现）。
+    pub fn supported(self) -> bool {
+        true
     }
 }
 
@@ -224,13 +236,17 @@ pub fn resolve_roots(client: Client, roots: &[PathBuf], variant: WbVariant) -> R
     }
     match client {
         Client::Workbuddy => Ok(vec![variant.data_root()]),
-        Client::Ide => ide::default_root()
-            .map(|root| vec![root])
-            .ok_or_else(|| {
-                RunError::client_not_installed(
-                    "未找到 CodeBuddy IDE 会话数据目录（%LOCALAPPDATA%\\CodeBuddyExtension\\Data）",
-                )
-            }),
+        other => {
+            let spec = other.store_spec().expect("history 客户端必有 spec");
+            history::default_root(spec)
+                .map(|root| vec![root])
+                .ok_or_else(|| {
+                    RunError::client_not_installed(format!(
+                        r"未找到 {} 会话数据目录（%LOCALAPPDATA%\CodeBuddyExtension\Data）",
+                        other.as_str()
+                    ))
+                })
+        }
     }
 }
 
@@ -287,14 +303,16 @@ pub fn list(
                 sessions.extend(workbuddy::list(root, &effective_uid)?);
             }
         }
-        Client::Ide => {
+        Client::Ide | Client::Vscode => {
+            let spec = client.store_spec().expect("history 客户端必有 spec");
             let uid = uid.ok_or_else(|| {
-                RunError::invalid_request(
-                    "client=ide 需要 uid（客户端侧账号标识）：sidecar 不解密 IDE 登录凭据",
-                )
+                RunError::invalid_request(format!(
+                    "client={} 需要 uid（客户端侧账号标识）：sidecar 不解密客户端登录凭据",
+                    client.as_str()
+                ))
             })?;
             for root in &roots {
-                let (items, bad) = ide::list(root, &uid)?;
+                let (items, bad) = history::list(spec, root, &uid)?;
                 sessions.extend(items);
                 skipped += bad;
             }
@@ -352,10 +370,15 @@ pub fn detail(
                 Some(effective_uid) => workbuddy::detail(root, &effective_uid, session_id),
                 None => Err(crate::sessions::LookupError::NoAccount),
             },
-            Client::Ide => match &uid {
-                Some(effective_uid) => ide::detail(root, effective_uid, session_id),
-                None => Err(crate::sessions::LookupError::NoAccount),
-            },
+            Client::Ide | Client::Vscode => {
+                let spec = client.store_spec().expect("history 客户端必有 spec");
+                match &uid {
+                    Some(effective_uid) => {
+                        history::detail(spec, root, effective_uid, session_id)
+                    }
+                    None => Err(crate::sessions::LookupError::NoAccount),
+                }
+            }
         };
         match outcome {
             Ok(found) => {
@@ -456,7 +479,9 @@ pub fn copy(request: &CopyRequest, progress: &dyn Fn(u32, &str)) -> Result<Value
                 &target_uid,
                 session_id.trim(),
             ),
-            Client::Ide => ide::copy_one(
+            Client::Ide | Client::Vscode => history::copy_one(
+                request.client.store_spec().expect("history 客户端必有 spec"),
+                request.client,
                 &source_root,
                 &target_root,
                 &source_uid,
@@ -558,7 +583,8 @@ mod tests {
     fn client_parsing_accepts_aliases() {
         assert_eq!(Client::parse("workbuddy"), Some(Client::Workbuddy));
         assert_eq!(Client::parse(" IDE "), Some(Client::Ide));
-        assert_eq!(Client::parse("vscode"), None);
+        assert_eq!(Client::parse("vscode"), Some(Client::Vscode));
+        assert_eq!(Client::parse("jetbrains"), None);
     }
 
     #[test]

@@ -14,12 +14,13 @@ use wb_switch_core::modules::auth_file;
 use wb_switch_core::modules::session as core_session;
 use wb_switch_core::modules::variant::WbVariant;
 
+use crate::sessions::sync::SyncError;
 use crate::sessions::{
     derived_id, truncate_chars, CopyItemResult, LookupError, SessionDetail, SessionSummary,
 };
 
 /// 打开数据库（`read_only` 时绝不做 WAL 恢复写）。
-fn open_db(path: &Path, read_only: bool) -> Option<Connection> {
+pub(crate) fn open_db(path: &Path, read_only: bool) -> Option<Connection> {
     let conn = if read_only {
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?
     } else {
@@ -51,7 +52,7 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
 }
 
 /// 极旧客户端的 `sessions` 表可能没有 `deleted_at` 列：有就按「未删除」过滤，没有就不过滤。
-fn live_filter(conn: &Connection) -> &'static str {
+pub(crate) fn live_filter(conn: &Connection) -> &'static str {
     if column_exists(conn, "sessions", "deleted_at") {
         " AND deleted_at IS NULL"
     } else {
@@ -59,7 +60,7 @@ fn live_filter(conn: &Connection) -> &'static str {
     }
 }
 
-fn db_path(root: &Path) -> PathBuf {
+pub(crate) fn db_path(root: &Path) -> PathBuf {
     root.join("workbuddy.db")
 }
 
@@ -82,7 +83,7 @@ pub fn uid_from_auth_file(root: &Path) -> Option<String> {
 }
 
 /// 在 `projects/` 下定位会话正文（客户端按 `cwd` 推导目录名，这里只做枚举匹配）。
-fn find_body(root: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_body(root: &Path, session_id: &str) -> Option<PathBuf> {
     let projects = projects_dir(root);
     let direct = projects.join(format!("{session_id}.jsonl"));
     if direct.is_file() {
@@ -462,7 +463,7 @@ fn rollback_body(target_root: &Path, new_id: &str, previous: Option<&str>) {
 }
 
 /// 读取一行会话（列名 + 值，按源表列序）。
-fn read_session_row(
+pub(crate) fn read_session_row(
     conn: &Connection,
     session_id: &str,
     uid: &str,
@@ -552,4 +553,184 @@ fn delete_session_row(target_db: &Path, new_id: &str) {
     if let Some(conn) = open_db(target_db, false) {
         let _ = conn.execute("DELETE FROM sessions WHERE id = ?1", [new_id]);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 关联同步（保守 append / overwrite）
+// ---------------------------------------------------------------------------
+
+/// 会话内容：逐行原文 + 逐行摘要（摘要按「抹掉自身会话 id」规范化，副本之间可比）。
+pub(crate) struct Content {
+    pub lines: Vec<String>,
+    pub digests: Vec<String>,
+    pub updated_at: i64,
+    pub body: PathBuf,
+}
+
+/// 摘要规范化：把自身会话 id 换成占位符，避免「副本换了 id」被误判成内容不同。
+fn normalize_line(line: &str, session_id: &str) -> String {
+    line.replace(session_id, "<session>")
+}
+
+fn read_content(root: &Path, uid: &str, session_id: &str) -> Result<Content, SyncError> {
+    let body = find_body(root, session_id).ok_or_else(|| {
+        SyncError::Lookup(super::LookupError::NotFound)
+    })?;
+    let text = std::fs::read_to_string(&body)
+        .map_err(|error| SyncError::io(format!("读取会话正文失败（{}）：{error}", body.display())))?;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let digests = lines
+        .iter()
+        .map(|line| super::sync::sha256_hex(normalize_line(line, session_id).as_bytes()))
+        .collect();
+    let updated_at = session_updated_at(root, uid, session_id).unwrap_or(0);
+    Ok(Content {
+        lines,
+        digests,
+        updated_at,
+        body,
+    })
+}
+
+/// 目标行的 `updated_at`（毫秒）；读不到返回 `None`。
+pub(crate) fn session_updated_at(root: &Path, uid: &str, session_id: &str) -> Option<i64> {
+    let conn = open_db(&db_path(root), true)?;
+    conn.query_row(
+        "SELECT updated_at FROM sessions WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![session_id, uid],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// 同步写入后刷新目标行 `updated_at`（不新增/删除行，不碰标题与归属）。
+fn touch_session_updated_at(root: &Path, session_id: &str) {
+    let Some(conn) = open_db(&db_path(root), false) else {
+        return;
+    };
+    let _ = conn.execute(
+        "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+        rusqlite::params![session_id, wb_switch_core::modules::config::now_ms()],
+    );
+}
+
+/// 原子写正文（临时文件 + rename）。
+fn write_body_atomic(body: &Path, lines: &[String]) -> Result<(), SyncError> {
+    let content = if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    };
+    let tmp = body.with_file_name(format!(
+        "{}.tmp-{}",
+        body.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "session".to_string()),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp, content).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        SyncError::io(format!("写入会话正文失败：{error}"))
+    })?;
+    if let Some(parent) = body.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::rename(&tmp, body).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        SyncError::io(format!("提交会话正文失败：{error}"))
+    })
+}
+
+/// 同步单个 WorkBuddy 会话。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_one(
+    source_root: &Path,
+    target_root: &Path,
+    source_uid: &str,
+    target_uid: &str,
+    source_id: &str,
+    target_id: &str,
+    baseline_hash: Option<&str>,
+    overwrite: bool,
+) -> Result<super::sync::SyncOutcome, SyncError> {
+    use super::sync::{decide, epoch_ms_to_iso, outcome_for, sequence_hash, DecisionInput};
+
+    let source = read_content(source_root, source_uid, source_id)?;
+    let target = read_content(target_root, target_uid, target_id)?;
+    if source.lines.is_empty() && target.lines.is_empty() {
+        return Err(SyncError::failed(format!(
+            "源会话正文为空且目标正文为空，无需同步：{source_id}"
+        )));
+    }
+
+    let source_hash = sequence_hash(super::Client::Workbuddy, &source.digests);
+    let target_hash = sequence_hash(super::Client::Workbuddy, &target.digests);
+    let outcome = decide(&DecisionInput {
+        source: &source.digests,
+        target: &target.digests,
+        source_hash: &source_hash,
+        target_hash: &target_hash,
+        baseline_hash,
+        overwrite,
+    });
+
+    let mut target_count_after = target.lines.len();
+    let mut target_hash_after = target_hash.clone();
+    match outcome.decision.clone() {
+        super::sync::Decision::Noop { .. } | super::sync::Decision::Conflict { .. } => {}
+        super::sync::Decision::Append { from } => {
+            let mut lines = target.lines.clone();
+            for line in &source.lines[from..] {
+                lines.push(line.replace(source_id, target_id));
+            }
+            write_body_atomic(&target.body, &lines)?;
+            let digests: Vec<String> = lines
+                .iter()
+                .map(|line| super::sync::sha256_hex(normalize_line(line, target_id).as_bytes()))
+                .collect();
+            target_hash_after = sequence_hash(super::Client::Workbuddy, &digests);
+            target_count_after = lines.len();
+            touch_session_updated_at(target_root, target_id);
+        }
+        super::sync::Decision::Overwrite => {
+            let lines: Vec<String> = source
+                .lines
+                .iter()
+                .map(|line| line.replace(source_id, target_id))
+                .collect();
+            write_body_atomic(&target.body, &lines)?;
+            let digests: Vec<String> = lines
+                .iter()
+                .map(|line| super::sync::sha256_hex(normalize_line(line, target_id).as_bytes()))
+                .collect();
+            target_hash_after = sequence_hash(super::Client::Workbuddy, &digests);
+            target_count_after = lines.len();
+            touch_session_updated_at(target_root, target_id);
+        }
+    }
+
+    let source_updated = if source.updated_at > 0 {
+        epoch_ms_to_iso(source.updated_at)
+    } else {
+        crate::logging::now_iso()
+    };
+    let target_updated = if target.updated_at > 0 {
+        epoch_ms_to_iso(target.updated_at)
+    } else {
+        crate::logging::now_iso()
+    };
+    Ok(outcome_for(
+        outcome,
+        baseline_hash.is_none(),
+        source.lines.len(),
+        target_count_after,
+        source_updated,
+        target_updated,
+        target_hash_after,
+    ))
 }

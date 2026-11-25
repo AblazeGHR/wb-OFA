@@ -973,11 +973,11 @@ async fn http_sessions_list_and_detail_use_sandbox_roots() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(value["error"]["code"], "session_not_found");
 
-    // 未知 client → 400。
+    // 未知 client → 400（vscode / ide / workbuddy 都是合法值，这里用客户端外的名字）。
     let (status, value) = send(
         &app,
         Request::builder()
-            .uri("/sessions?client=vscode&accountId=acc_src")
+            .uri("/sessions?client=jetbrains&accountId=acc_src")
             .body(Body::empty())
             .unwrap(),
     )
@@ -1079,14 +1079,14 @@ async fn http_session_copy_rejects_bad_requests_before_queueing() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 未知 client。
+    // 未知 client（vscode 已是合法值，这里用客户端外的名字）。
     let (status, _) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri("/sessions/copy")
             .header("content-type", "application/json")
-            .body(Body::from(copy_body("vscode").to_string()))
+            .body(Body::from(copy_body("jetbrains").to_string()))
             .unwrap(),
     )
     .await;

@@ -17,6 +17,7 @@ pub mod code {
     pub const JOB_NOT_FOUND: &str = "job_not_found";
     pub const SESSION_NOT_FOUND: &str = "session_not_found";
     pub const COPY_IN_PROGRESS: &str = "session_copy_in_progress";
+    pub const SYNC_IN_PROGRESS: &str = "session_sync_in_progress";
     pub const CLIENT_NOT_INSTALLED: &str = "client_not_installed";
     pub const CLIENT_STATE_ERROR: &str = "client_state_error";
     pub const CLIENT_RUNNING: &str = "client_running";
@@ -72,6 +73,16 @@ impl ApiError {
             StatusCode::CONFLICT,
             code::COPY_IN_PROGRESS,
             "已有客户端变更任务（切号或会话复制）在执行，请等待其结束后重试",
+        )
+        .with_details(json!({ "jobId": current_job }))
+    }
+
+    /// 客户端变更任务（切号 / 会话复制 / 会话同步）已占用的通用 409。
+    pub fn client_busy(code: &'static str, current_job: Option<String>) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            code,
+            "已有客户端变更任务在执行，请等待其结束后重试",
         )
         .with_details(json!({ "jobId": current_job }))
     }

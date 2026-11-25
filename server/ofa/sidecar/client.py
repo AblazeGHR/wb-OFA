@@ -112,6 +112,8 @@ class SidecarClient:
         self.base_url = (base_url or settings.sidecar_base_url).rstrip('/')
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        # 只存在内存：自动拉起时由 Supervisor 注入，外部 sidecar 用 OFA_SIDECAR_TOKEN
+        self._token: str | None = settings.sidecar_token
 
     # ── 生命周期 ─────────────────────────────────────────
     @property
@@ -131,6 +133,12 @@ class SidecarClient:
             )
         return self._client
 
+    def set_token(self, token: str | None) -> None:
+        self._token = (token or '').strip() or None
+
+    def token_configured(self) -> bool:
+        return bool(self._token)
+
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
@@ -146,9 +154,10 @@ class SidecarClient:
         json: Any | None = None,
         timeout: float | None = None,
     ) -> Any:
+        headers = {'X-OFA-Sidecar-Token': self._token} if self._token else None
         try:
             response = await self.client.request(
-                method, path, params=params, json=json, timeout=timeout
+                method, path, params=params, json=json, timeout=timeout, headers=headers
             )
         except httpx.TimeoutException:
             raise unavailable('sidecar 响应超时') from None

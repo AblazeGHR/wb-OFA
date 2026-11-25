@@ -28,6 +28,7 @@ STATUS_CODES = {
     404: 'not_found',
     405: 'invalid_request',
     409: 'conflict',
+    413: 'request_too_large',
     422: 'invalid_request',
     500: 'internal_error',
     501: 'not_supported',

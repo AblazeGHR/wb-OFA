@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -30,13 +32,14 @@ _HEALTH_DELAYS = (0.1, 0.3, 0.6)
 _RESTART_COOLDOWN_SEC = 30.0
 _STOP_TIMEOUT_SEC = 5.0
 
-Spawn = Callable[[list[str]], Any]
+Spawn = Callable[[list[str], dict[str, str]], Any]
 
 
-def _default_spawn(command: list[str]) -> subprocess.Popen:
+def _default_spawn(command: list[str], env: dict[str, str]) -> subprocess.Popen:
     # 不接管 sidecar 的 stdout：它自己会把日志脱敏后写文件；用 PIPE 而没人读会阻塞子进程。
     return subprocess.Popen(
         command,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -87,12 +90,25 @@ class SidecarSupervisor:
     # ── 生命周期 ─────────────────────────────────────────
     async def start(self) -> bool:
         """按配置拉起 sidecar；返回是否 ready。任何失败都只记日志。"""
+        # 已经在跑（本进程拉起）时沿用现有 token：再次 start() 不能换掉子进程的密钥
+        if self.running:
+            return await self._wait_health('sidecar 已在运行')
+
+        token = self.settings.sidecar_token
+        if token:
+            # 外部（或预先指定）的 token：只放进内存，不下发、不落日志
+            self.client.set_token(token)
+        elif self.settings.sidecar_autostart:
+            token = secrets.token_urlsafe(32)
+            self.client.set_token(token)
+            log.info('sidecar 访问 token 已生成（仅注入子进程环境）')
+        else:
+            self.client.set_token(None)
+
         if not self.settings.sidecar_autostart:
             log.info('sidecar 自动启动已关闭（OFA_SIDECAR_AUTOSTART=false）')
             self._state = 'stopped'
             return False
-        if self.running:
-            return await self._wait_health('sidecar 已在运行')
         # 端口上已经有 sidecar（外部脚本/上一次未被回收）：直接复用，不再拉第二个
         try:
             existing = await self.client.health()
@@ -114,8 +130,11 @@ class SidecarSupervisor:
 
         self._state = 'starting'
         command = [str(binary), '--port', str(self.settings.sidecar_port)]
+        env = dict(os.environ)
+        if token:
+            env['OFA_SIDECAR_TOKEN'] = token
         try:
-            self._proc = self._spawn(command)
+            self._proc = self._spawn(command, env)
         except Exception as exc:  # noqa: BLE001 - 拉不起来不算致命
             log.warning('sidecar 启动失败：%s', type(exc).__name__)
             self._state = 'failed'

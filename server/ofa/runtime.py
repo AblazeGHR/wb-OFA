@@ -17,6 +17,7 @@ from .config import Settings
 from .db import Database
 from .gateway.service import GatewayService
 from .jobs import JobService
+from .maintenance import Housekeeping
 from .locks import AccountLocks
 from .scheduler import Scheduler
 from .settings_store import SettingsStore
@@ -43,6 +44,7 @@ class Runtime:
     checkin: CheckinService
     rotate: RotateService
     session_links: SessionLinkService
+    housekeeping: Housekeeping
     tasks: TaskService
     scheduler: Scheduler
     locks: AccountLocks
@@ -85,6 +87,7 @@ class Runtime:
             store, settings, settings_store, credits, jobs, sidecar, sidecar_supervisor
         )
         session_links = SessionLinkService(db, store, settings, sidecar)
+        housekeeping = Housekeeping(db, settings)
         tasks = TaskService(jobs, store, checkin, refresher, locks, rotate=rotate)
         scheduler = Scheduler(tasks, settings_store, jobs)
         return cls(
@@ -100,6 +103,7 @@ class Runtime:
             checkin=checkin,
             rotate=rotate,
             session_links=session_links,
+            housekeeping=housekeeping,
             tasks=tasks,
             scheduler=scheduler,
             locks=locks,
@@ -119,6 +123,7 @@ class Runtime:
         """启动后台调度器与 sidecar（仅服务进程需要；测试可自行决定是否调用）。"""
         await self.scheduler.start()
         await self.sidecar_supervisor.start()
+        self.housekeeping.start_background()
 
     async def aclose(self) -> None:
         """关闭顺序：调度器 → sidecar → 任务 → 网关上游 → 登录上游 → DB。退出期异常不向外抛。"""
@@ -127,6 +132,8 @@ class Runtime:
         with contextlib.suppress(Exception):
             await self.scheduler.stop()
         self.scheduler.close()
+        with contextlib.suppress(Exception):
+            await self.housekeeping.aclose()
         with contextlib.suppress(Exception):
             await self.sidecar_supervisor.stop()
         with contextlib.suppress(Exception):

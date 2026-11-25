@@ -8,12 +8,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from typing import Iterator
 
 import httpx
 import pytest
 
 from ofa.config import PACKAGE_ROOT, Settings
+from ofa.ids import iso_after, new_id, now_iso
 from ofa.main import create_app
 from ofa.runtime import Runtime
 
@@ -102,5 +105,62 @@ def seed_account(runtime: Runtime):
                 'enterprise_id': enterprise_id,
             },
         )
+
+    return factory
+
+
+@pytest.fixture
+def seed_api_key(runtime: Runtime):
+    """直接往 api_keys 塞一把密钥（密钥 CRUD 不在本片）。
+
+    返回 `{'id', 'key'}`；`key` 是明文，只在测试里用。
+    """
+
+    def factory(
+        *,
+        key: str = 'sk-ofa-test-000000000001',
+        name: str = 'test',
+        variant_limit: str | None = None,
+        model_allowlist: list[str] | None = None,
+        ip_allowlist: list[str] | None = None,
+        max_ips: int | None = None,
+        token_quota: int | None = None,
+        tokens_used: int = 0,
+        disabled: bool = False,
+        expires_at: str | None = None,
+    ) -> dict:
+        key_id = new_id('key')
+        with runtime.db.write() as conn:
+            conn.execute(
+                'INSERT INTO api_keys (id, name, key_hash, prefix, variant_limit, expires_at, max_ips,'
+                ' ip_allowlist_json, model_allowlist_json, token_quota, tokens_used, disabled, created_at)'
+                ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (
+                    key_id,
+                    name,
+                    hashlib.sha256(key.encode('utf-8')).hexdigest(),
+                    key[:8],
+                    variant_limit,
+                    expires_at,
+                    max_ips,
+                    json.dumps(ip_allowlist) if ip_allowlist is not None else None,
+                    json.dumps(model_allowlist) if model_allowlist is not None else None,
+                    token_quota,
+                    tokens_used,
+                    1 if disabled else 0,
+                    now_iso(),
+                ),
+            )
+        return {'id': key_id, 'key': key}
+
+    return factory
+
+
+@pytest.fixture
+def seed_expired_key(seed_api_key):
+    """一把已过期的密钥（`expires_at` 在过去）。"""
+
+    def factory(**kwargs) -> dict:
+        return seed_api_key(expires_at=iso_after(-3600), **kwargs)
 
     return factory

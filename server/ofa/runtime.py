@@ -13,6 +13,7 @@ from .accounts.refresh import TokenRefresher
 from .accounts.store import AccountStore
 from .config import Settings
 from .db import Database
+from .gateway.service import GatewayService
 from .jobs import JobService
 from .locks import AccountLocks
 from .scheduler import Scheduler
@@ -39,6 +40,7 @@ class Runtime:
     tasks: TaskService
     scheduler: Scheduler
     locks: AccountLocks
+    gateway: GatewayService
     started_at: float = field(default_factory=time.monotonic)
 
     @classmethod
@@ -70,6 +72,7 @@ class Runtime:
         )
         tasks = TaskService(jobs, store, checkin, refresher, locks)
         scheduler = Scheduler(tasks, settings_store, jobs)
+        gateway = GatewayService.create(settings, db, store)
         return cls(
             settings=settings,
             db=db,
@@ -84,6 +87,7 @@ class Runtime:
             tasks=tasks,
             scheduler=scheduler,
             locks=locks,
+            gateway=gateway,
         )
 
     def uptime_sec(self) -> int:
@@ -94,7 +98,7 @@ class Runtime:
         await self.scheduler.start()
 
     async def aclose(self) -> None:
-        """关闭顺序：调度器 → 任务 → 上游连接 → DB。关闭阶段的异常不向外抛。"""
+        """关闭顺序：调度器 → 任务 → 网关上游 → 登录上游 → DB。退出期异常不向外抛。"""
         import contextlib
 
         with contextlib.suppress(Exception):
@@ -102,6 +106,8 @@ class Runtime:
         self.scheduler.close()
         with contextlib.suppress(Exception):
             await self.jobs.shutdown()
+        with contextlib.suppress(Exception):
+            await self.gateway.aclose()
         with contextlib.suppress(Exception):
             await self.auth.aclose()
         self.db.close()

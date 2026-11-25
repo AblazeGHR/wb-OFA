@@ -21,6 +21,7 @@ from .api import settings as settings_api
 from .api.deps import require_admin
 from .api.errors import install_exception_handlers
 from .config import Settings
+from .gateway import router as gateway_router
 from .runtime import Runtime
 from .security import install_log_redaction
 
@@ -57,6 +58,10 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(jobs_api.router, prefix='/api', dependencies=guarded)
     app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
     app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
+
+    # `/v1/*` 用网关密钥鉴权（每个端点自己依赖 `require_api_key`），
+    # 与管理端 `OFA_ADMIN_TOKEN` 是两套凭据（docs/ARCHITECTURE.md §6）。
+    app.include_router(gateway_router.router, prefix='/v1')
 
     _mount_web(app, resolved)
     return app

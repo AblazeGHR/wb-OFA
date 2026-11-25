@@ -36,6 +36,20 @@ DEFAULT_HTTP_TIMEOUT_SEC = 10.0
 DEFAULT_HTTP_CONNECT_TIMEOUT_SEC = 3.0
 DEFAULT_POLL_INTERVAL_MS = 1500
 
+# 网关（M3）：
+# - 聊天流是长连接，读超时远大于普通接口（ARCHITECTURE §5 的 10s 预算只约束管理侧）；
+# - 单请求最多尝试 3 个账号（首次 + 最多 2 次换号）；
+# - 单账号在途上限 2，避免同一账号被并发打爆（上游按账号限流）。
+DEFAULT_GATEWAY_CONNECT_TIMEOUT_SEC = 3.0
+DEFAULT_GATEWAY_READ_TIMEOUT_SEC = 300.0
+DEFAULT_GATEWAY_MAX_ATTEMPTS = 3
+DEFAULT_GATEWAY_MAX_INFLIGHT = 2
+DEFAULT_GATEWAY_STICKY_TTL_SEC = 300
+DEFAULT_GATEWAY_SOFT_COOLDOWN_SEC = 60
+DEFAULT_GATEWAY_HARD_COOLDOWN_SEC = 3600
+DEFAULT_GATEWAY_SESSION_COOLDOWN_SEC = 1800
+DEFAULT_GATEWAY_MODELS_TTL_SEC = 60
+
 
 def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
     raw = (env.get(key) or '').strip()
@@ -43,6 +57,16 @@ def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
         return default
     try:
         return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(env: Mapping[str, str], key: str, default: float) -> float:
+    raw = (env.get(key) or '').strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
     except ValueError:
         return default
 
@@ -63,6 +87,16 @@ class Settings:
     http_timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
     http_connect_timeout_sec: float = DEFAULT_HTTP_CONNECT_TIMEOUT_SEC
     poll_interval_ms: int = DEFAULT_POLL_INTERVAL_MS
+    # ── 网关 ────────────────────────────────────────────
+    gateway_connect_timeout_sec: float = DEFAULT_GATEWAY_CONNECT_TIMEOUT_SEC
+    gateway_read_timeout_sec: float = DEFAULT_GATEWAY_READ_TIMEOUT_SEC
+    gateway_max_attempts: int = DEFAULT_GATEWAY_MAX_ATTEMPTS
+    gateway_max_inflight: int = DEFAULT_GATEWAY_MAX_INFLIGHT
+    gateway_sticky_ttl_sec: int = DEFAULT_GATEWAY_STICKY_TTL_SEC
+    gateway_soft_cooldown_sec: int = DEFAULT_GATEWAY_SOFT_COOLDOWN_SEC
+    gateway_hard_cooldown_sec: int = DEFAULT_GATEWAY_HARD_COOLDOWN_SEC
+    gateway_session_cooldown_sec: int = DEFAULT_GATEWAY_SESSION_COOLDOWN_SEC
+    gateway_models_ttl_sec: int = DEFAULT_GATEWAY_MODELS_TTL_SEC
     repo_root: Path = REPO_ROOT
     migrations_dir: Path = PACKAGE_ROOT / 'migrations'
 
@@ -98,4 +132,20 @@ class Settings:
             admin_token=token,
             login_flow_ttl_sec=_env_int(environ, 'OFA_LOGIN_FLOW_TTL', DEFAULT_LOGIN_FLOW_TTL_SEC),
             credits_cache_ttl_sec=_env_int(environ, 'OFA_CREDITS_TTL', DEFAULT_CREDITS_CACHE_TTL_SEC),
+            gateway_connect_timeout_sec=_env_float(
+                environ, 'OFA_GATEWAY_CONNECT_TIMEOUT', DEFAULT_GATEWAY_CONNECT_TIMEOUT_SEC
+            ),
+            gateway_read_timeout_sec=_env_float(
+                environ, 'OFA_GATEWAY_READ_TIMEOUT', DEFAULT_GATEWAY_READ_TIMEOUT_SEC
+            ),
+            gateway_max_attempts=_env_int(environ, 'OFA_GATEWAY_MAX_ATTEMPTS', DEFAULT_GATEWAY_MAX_ATTEMPTS),
+            gateway_max_inflight=_env_int(environ, 'OFA_GATEWAY_MAX_INFLIGHT', DEFAULT_GATEWAY_MAX_INFLIGHT),
+            gateway_sticky_ttl_sec=_env_int(environ, 'OFA_GATEWAY_STICKY_TTL', DEFAULT_GATEWAY_STICKY_TTL_SEC),
+            gateway_soft_cooldown_sec=_env_int(
+                environ, 'OFA_GATEWAY_SOFT_COOLDOWN', DEFAULT_GATEWAY_SOFT_COOLDOWN_SEC
+            ),
+            gateway_hard_cooldown_sec=_env_int(
+                environ, 'OFA_GATEWAY_HARD_COOLDOWN', DEFAULT_GATEWAY_HARD_COOLDOWN_SEC
+            ),
+            gateway_models_ttl_sec=_env_int(environ, 'OFA_GATEWAY_MODELS_TTL', DEFAULT_GATEWAY_MODELS_TTL_SEC),
         )

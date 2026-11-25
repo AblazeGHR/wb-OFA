@@ -14,6 +14,8 @@
 
 - **密钥明文只出现一次**：创建与轮换的响应里给 `secret`，此后任何接口都只回
   `id / prefix / name / 限额 / 用量`，绝不回 hash（`key_hash` 连字段名都不出现在响应里）。
+  `PATCH /api/keys/{id}` 只改限额/白名单/名称/停用（不接收明文或 hash），
+  `GET /api/keys/{id}/usage` 给单密钥的每日台账、最近 IP 与 top 模型。
 - **日志只读**：`request_logs` 里没有请求/响应正文列，接口也不做任何拼接；错误码/模型/IP
   这些可诊断字段照原样给出，但不含 token、hash、prompt。
 - **所有列表查询有 limit 上限**（见 `*_MAX` 常量）；日志分页用主键 keyset（`id < cursor`），
@@ -72,6 +74,29 @@ KEY_ROW_MAX = 5000
 
 PROTOCOLS = ('chat', 'responses', 'messages')
 VARIANTS = ('cn', 'ai')
+
+#: PATCH /api/keys/{id} 可写的字段（其余一律 422，明文/hash 字段显式拒绝）。
+KEY_UPDATE_FIELDS = frozenset(
+    {
+        'name',
+        'expiresAt',
+        'maxIps',
+        'ipAllowlist',
+        'modelAllowlist',
+        'tokenQuota',
+        'variantLimit',
+        'disabled',
+    }
+)
+#: 密钥材料：绝不接受写入，也不做「静默忽略」（便于前端尽早发现拼错字段）。
+KEY_SECRET_FIELDS = frozenset({'secret', 'key', 'key_hash', 'keyHash', 'hash'})
+#: 只读展示字段：前端把 GET 的 KeyView 整个回传时忽略，不报错。
+#: `prefix` 只是展示用的 8 位前缀，不参与鉴权，所以归到这一组。
+KEY_DISPLAY_FIELDS = frozenset(
+    {'id', 'prefix', 'tokensUsed', 'ipCount', 'remainingQuota', 'createdAt', 'lastUsedAt'}
+)
+IPS_LIST_MAX = 100
+TOP_MODELS_MAX = 10
 
 #: 模型目录里声明给前端的固定能力：本网关确定支持的下限（上游不给能力矩阵）。
 BASE_CAPABILITIES = ('chat', 'stream')
@@ -216,6 +241,13 @@ def _clean_ip_list(raw: Any) -> list[str]:
     return cleaned
 
 
+def _clean_disabled(raw: Any) -> bool:
+    """`disabled` 只接受 JSON 布尔（0/1 也拒），避免前端传字符串把停用当成启用。"""
+    if isinstance(raw, bool):
+        return raw
+    raise _invalid('disabled', '必须是布尔值 true/false', raw)
+
+
 def _clean_model_list(raw: Any) -> list[str]:
     entries = _as_list(raw, 'modelAllowlist', max_items=MODEL_LIST_MAX)
     cleaned: list[str] = []
@@ -331,6 +363,87 @@ def _create_key(runtime: Runtime, payload: dict[str, Any], *, ip: str) -> dict[s
     return {'key': _key_view(row), 'secret': secret}
 
 
+def _update_key(runtime: Runtime, key_id: str, payload: dict[str, Any], *, ip: str) -> dict[str, Any]:
+    """PATCH：只改传入的字段（`null`/`[]` = 清空），其余保持原值。
+
+    安全：明文/hash 字段**显式拒绝且不回显其值**（错误体里只出现字段名）；
+    `disabled=true` 后网关下一次请求即 401（`ApiKeyService.authenticate` 每次查库）。
+    """
+    _key_row(runtime, key_id)  # 不存在就先 404
+    for field in payload:
+        if field in KEY_SECRET_FIELDS:
+            raise ApiError(
+                422,
+                'invalid_request',
+                f'不接受密钥材料字段：{field}',
+                {'field': field, 'message': '换新明文请用 POST /api/keys/{id}/rotate'},
+            )
+        if field in KEY_DISPLAY_FIELDS:
+            continue  # 前端把 GET 的 KeyView 整个回传时忽略只读字段
+        if field not in KEY_UPDATE_FIELDS:
+            raise _invalid(field, '不可写字段（可写：%s）' % '/'.join(sorted(KEY_UPDATE_FIELDS)))
+
+    assignments: list[str] = []
+    params: list[Any] = []
+    changed: list[str] = []
+
+    def assign(column: str, value: Any, label: str) -> None:
+        assignments.append(f'{column} = ?')
+        params.append(value)
+        changed.append(label)
+
+    if 'name' in payload:
+        assign('name', _clean_name(payload['name']), 'name')
+    if 'variantLimit' in payload:
+        assign('variant_limit', _clean_variant(payload['variantLimit']), 'variantLimit')
+    if 'expiresAt' in payload:
+        assign('expires_at', _clean_expires(payload['expiresAt']), 'expiresAt')
+    if 'maxIps' in payload:
+        assign(
+            'max_ips',
+            _optional_int(payload['maxIps'], 'maxIps', minimum=1, maximum=MAX_IPS_MAX),
+            'maxIps',
+        )
+    if 'ipAllowlist' in payload:
+        assign(
+            'ip_allowlist_json',
+            _dumps_or_none(_clean_ip_list(payload['ipAllowlist'])),
+            'ipAllowlist',
+        )
+    if 'modelAllowlist' in payload:
+        assign(
+            'model_allowlist_json',
+            _dumps_or_none(_clean_model_list(payload['modelAllowlist'])),
+            'modelAllowlist',
+        )
+    if 'tokenQuota' in payload:
+        assign(
+            'token_quota',
+            _optional_int(
+                payload['tokenQuota'], 'tokenQuota', minimum=1, maximum=TOKEN_QUOTA_MAX
+            ),
+            'tokenQuota',
+        )
+    if 'disabled' in payload:
+        assign('disabled', 1 if _clean_disabled(payload['disabled']) else 0, 'disabled')
+
+    if not changed:
+        raise ApiError(
+            422,
+            'invalid_request',
+            'PATCH 至少要包含一个可写字段',
+            {'fields': sorted(KEY_UPDATE_FIELDS)},
+        )
+
+    params.append(key_id)
+    with runtime.db.write() as conn:
+        conn.execute(f'UPDATE api_keys SET {", ".join(assignments)} WHERE id = ?', tuple(params))
+    runtime.store.audit('key.update', target=key_id, detail={'fields': changed}, ip=ip or None)
+    log.info('密钥已更新 id=%s fields=%s', key_id, ','.join(changed))
+    count = runtime.db.scalar('SELECT COUNT(*) FROM api_key_ips WHERE key_id = ?', (key_id,))
+    return _key_view(_key_row(runtime, key_id), int(count or 0))
+
+
 def _rotate_key(runtime: Runtime, key_id: str, *, ip: str) -> dict[str, Any]:
     row = _key_row(runtime, key_id)
     secret = _new_secret()
@@ -363,6 +476,118 @@ def _delete_key(runtime: Runtime, key_id: str, *, ip: str) -> dict[str, Any]:
     )
     log.info('密钥已删除 id=%s', key_id)
     return {'deleted': True, 'id': key_id}
+
+
+def _key_usage(runtime: Runtime, key_id: str, days: int) -> dict[str, Any]:
+    """单密钥用量：窗口内每日（补零）+ 窗口总量 + 全量总量 + 最近 IP + top 模型。
+
+    数据只来自 `usage_daily` 与 `api_key_ips`：没有请求/响应正文，也没有 hash/明文。
+    `topModels` 与 `lifetime` 用全量口径（密钥详情页要回答「这把 key 长期在用什么模型」），
+    `share` 的分母是 `lifetime.requests`。
+    """
+    row = _key_row(runtime, key_id)
+    today = _today()
+    wanted = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
+    first, last = wanted[0].isoformat(), wanted[-1].isoformat()
+
+    rows = runtime.db.query(
+        'SELECT day, COALESCE(SUM(requests), 0) AS requests,'
+        ' COALESCE(SUM(tokens_in), 0) AS tokens_in,'
+        ' COALESCE(SUM(tokens_out), 0) AS tokens_out,'
+        ' COALESCE(SUM(credits), 0) AS credits'
+        ' FROM usage_daily WHERE key_id = ? AND day >= ? AND day <= ? GROUP BY day',
+        (key_id, first, last),
+    )
+    known = {str(item['day']): item for item in rows}
+    daily: list[dict[str, Any]] = []
+    totals = {'requests': 0, 'tokensIn': 0, 'tokensOut': 0, 'credits': 0}
+    for moment in wanted:
+        day = moment.isoformat()
+        bucket = known.get(day)
+        requests = int(bucket['requests'] or 0) if bucket is not None else 0
+        tokens_in = int(bucket['tokens_in'] or 0) if bucket is not None else 0
+        tokens_out = int(bucket['tokens_out'] or 0) if bucket is not None else 0
+        credits = int(bucket['credits'] or 0) if bucket is not None else 0
+        daily.append(
+            {
+                'day': day,
+                'requests': requests,
+                'tokensIn': tokens_in,
+                'tokensOut': tokens_out,
+                'tokens': tokens_in + tokens_out,
+                'credits': credits,
+            }
+        )
+        totals['requests'] += requests
+        totals['tokensIn'] += tokens_in
+        totals['tokensOut'] += tokens_out
+        totals['credits'] += credits
+    totals['tokens'] = totals['tokensIn'] + totals['tokensOut']
+
+    life = runtime.db.query_one(
+        'SELECT COALESCE(SUM(requests), 0) AS requests,'
+        ' COALESCE(SUM(tokens_in), 0) AS tokens_in,'
+        ' COALESCE(SUM(tokens_out), 0) AS tokens_out,'
+        ' COALESCE(SUM(credits), 0) AS credits FROM usage_daily WHERE key_id = ?',
+        (key_id,),
+    )
+    lifetime = {
+        'requests': int(life['requests'] or 0),
+        'tokensIn': int(life['tokens_in'] or 0),
+        'tokensOut': int(life['tokens_out'] or 0),
+        'credits': int(life['credits'] or 0),
+    }
+    lifetime['tokens'] = lifetime['tokensIn'] + lifetime['tokensOut']
+
+    ip_rows = runtime.db.query(
+        'SELECT ip, first_seen, last_seen FROM api_key_ips WHERE key_id = ?'
+        ' ORDER BY last_seen DESC, ip ASC LIMIT ?',
+        (key_id, IPS_LIST_MAX),
+    )
+    ips = [
+        {'ip': str(item['ip']), 'firstSeen': item['first_seen'], 'lastSeen': item['last_seen']}
+        for item in ip_rows
+    ]
+
+    model_rows = runtime.db.query(
+        'SELECT model, COALESCE(SUM(requests), 0) AS requests,'
+        ' COALESCE(SUM(tokens_in), 0) AS tokens_in,'
+        ' COALESCE(SUM(tokens_out), 0) AS tokens_out,'
+        ' COALESCE(SUM(credits), 0) AS credits'
+        " FROM usage_daily WHERE key_id = ? AND model != '' GROUP BY model"
+        ' ORDER BY requests DESC, model ASC LIMIT ?',
+        (key_id, TOP_MODELS_MAX),
+    )
+    denominator = lifetime['requests']
+    top_models = []
+    for item in model_rows:
+        requests = int(item['requests'] or 0)
+        tokens_in = int(item['tokens_in'] or 0)
+        tokens_out = int(item['tokens_out'] or 0)
+        top_models.append(
+            {
+                'model': str(item['model']),
+                'requests': requests,
+                'tokensIn': tokens_in,
+                'tokensOut': tokens_out,
+                'tokens': tokens_in + tokens_out,
+                'credits': int(item['credits'] or 0),
+                'share': round(requests / denominator, 4) if denominator else 0.0,
+            }
+        )
+
+    ip_count = runtime.db.scalar('SELECT COUNT(*) FROM api_key_ips WHERE key_id = ?', (key_id,))
+    return {
+        'key': _key_view(row, int(ip_count or 0)),
+        'days': days,
+        'from': first,
+        'to': last,
+        'totals': totals,
+        'lifetime': lifetime,
+        'daily': daily,
+        'ips': ips,
+        'topModels': top_models,
+    }
 
 
 # ── 日志 ────────────────────────────────────────────────
@@ -818,6 +1043,14 @@ def _build(runtime_dep: Callable[..., Runtime]) -> APIRouter:
         )
         return _key_view(row, int(count or 0))
 
+    @api.get('/keys/{key_id}/usage')
+    def key_usage(
+        key_id: str,
+        days: int = Query(default=30, ge=1, le=DAILY_DAYS_MAX),
+        runtime: Runtime = Depends(runtime_dep),
+    ) -> dict[str, Any]:
+        return _key_usage(runtime, key_id, days)
+
     @api.post('/keys', status_code=201)
     def create_key(
         request: Request,
@@ -825,6 +1058,15 @@ def _build(runtime_dep: Callable[..., Runtime]) -> APIRouter:
         runtime: Runtime = Depends(runtime_dep),
     ) -> dict[str, Any]:
         return _create_key(runtime, payload, ip=client_host(request))
+
+    @api.patch('/keys/{key_id}')
+    def patch_key(
+        key_id: str,
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        runtime: Runtime = Depends(runtime_dep),
+    ) -> dict[str, Any]:
+        return _update_key(runtime, key_id, payload, ip=client_host(request))
 
     @api.delete('/keys/{key_id}')
     def delete_key(key_id: str, request: Request, runtime: Runtime = Depends(runtime_dep)) -> dict[str, Any]:

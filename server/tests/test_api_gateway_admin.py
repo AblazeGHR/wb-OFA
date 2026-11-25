@@ -1,5 +1,8 @@
 """网关管理面（`ofa/api/gateway_admin.py`）：密钥、日志、统计、模型目录、测试台。
 
+覆盖：密钥 CRUD/轮换/PATCH 停用/单密钥用量台账，请求日志筛选分页，用量统计聚合，
+模型目录回退，测试台流式透传。
+
 测试约束：
 - 只挂**临时 app**（`build_router(runtime)`），不依赖 `main.create_app()` 是否已集成；
 - 临时 DB（conftest 的 `runtime` 夹具），不联网——上游一律 respx 拦截；
@@ -132,6 +135,16 @@ def seed_usage_hour(
             ' tokens_in = tokens_in + excluded.tokens_in,'
             ' tokens_out = tokens_out + excluded.tokens_out',
             (hour, '', 'glm-5.2', requests, tokens_in, tokens_out),
+        )
+
+
+def seed_ip(runtime, *, key_id: str, ip: str, first_seen: str | None = None, last_seen: str | None = None) -> None:
+    stamp = now_iso()
+    with runtime.db.write() as conn:
+        conn.execute(
+            'INSERT INTO api_key_ips (key_id, ip, first_seen, last_seen) VALUES (?, ?, ?, ?)'
+            ' ON CONFLICT(key_id, ip) DO UPDATE SET last_seen = excluded.last_seen',
+            (key_id, ip, first_seen or stamp, last_seen or stamp),
         )
 
 
@@ -728,3 +741,305 @@ async def test_module_router_uses_app_state_runtime(runtime) -> None:
         created = await client.post('/api/keys', json={'name': 'state-runtime'})
         assert created.status_code == 201
         assert (await client.get('/api/keys')).json()['keys'][0]['name'] == 'state-runtime'
+
+
+# ── PATCH /api/keys/{id} ─────────────────────────────────
+def future_iso(days: int = 5) -> str:
+    return (datetime.now().astimezone() + timedelta(days=days)).isoformat()
+
+
+async def test_patch_key_updates_all_writable_fields(api, runtime) -> None:
+    created = await create_key(api, name='before')
+    key_id = created['key']['id']
+    payload = {
+        'name': 'after',
+        'expiresAt': future_iso(),
+        'maxIps': 4,
+        'ipAllowlist': ['10.0.0.5/24', '127.0.0.1'],
+        'modelAllowlist': ['glm-5.2', 'kimi-k3'],
+        'tokenQuota': 900,
+        'variantLimit': 'ai',
+        'disabled': True,
+    }
+    response = await api.patch(f'/api/keys/{key_id}', json=payload)
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view['id'] == key_id
+    assert view['name'] == 'after'
+    assert view['maxIps'] == 4
+    assert view['ipAllowlist'] == ['10.0.0.0/24', '127.0.0.1']
+    assert view['modelAllowlist'] == ['glm-5.2', 'kimi-k3']
+    assert view['tokenQuota'] == 900
+    assert view['remainingQuota'] == 900
+    assert view['variantLimit'] == 'ai'
+    assert view['disabled'] is True
+
+    row = runtime.db.query_one('SELECT * FROM api_keys WHERE id = ?', (key_id,))
+    assert row['name'] == 'after'
+    assert row['variant_limit'] == 'ai'
+    assert row['token_quota'] == 900
+    assert row['max_ips'] == 4
+    assert int(row['disabled']) == 1
+    assert json.loads(row['ip_allowlist_json']) == ['10.0.0.0/24', '127.0.0.1']
+
+
+async def test_patch_key_clears_optional_fields_with_null_or_empty_list(api) -> None:
+    created = await create_key(
+        api,
+        maxIps=3,
+        ipAllowlist=['10.0.0.0/8'],
+        modelAllowlist=['glm-5.2'],
+        tokenQuota=10,
+        expiresAt=future_iso(),
+    )
+    key_id = created['key']['id']
+    cleared = await api.patch(
+        f'/api/keys/{key_id}',
+        json={
+            'maxIps': None,
+            'ipAllowlist': [],
+            'modelAllowlist': None,
+            'tokenQuota': None,
+            'expiresAt': None,
+            'variantLimit': None,
+        },
+    )
+    assert cleared.status_code == 200
+    view = cleared.json()
+    assert view['maxIps'] is None
+    assert view['ipAllowlist'] == []
+    assert view['modelAllowlist'] == []
+    assert view['tokenQuota'] is None
+    assert view['remainingQuota'] is None
+    assert view['expiresAt'] is None
+    assert view['variantLimit'] is None
+
+
+async def test_patch_key_disable_blocks_gateway_immediately_then_recovers(api, runtime) -> None:
+    created = await create_key(api, name='toggle')
+    key_id, secret = created['key']['id'], created['secret']
+    assert runtime.gateway.keys.authenticate(raw_key=secret).key_id == key_id
+
+    disabled = await api.patch(f'/api/keys/{key_id}', json={'disabled': True})
+    assert disabled.status_code == 200
+    assert disabled.json()['disabled'] is True
+    with pytest.raises(gateway_errors.GatewayError) as caught:
+        runtime.gateway.keys.authenticate(raw_key=secret)
+    assert caught.value.status_code == 401
+    assert caught.value.code == 'invalid_api_key'
+
+    enabled = await api.patch(f'/api/keys/{key_id}', json={'disabled': False})
+    assert enabled.json()['disabled'] is False
+    assert runtime.gateway.keys.authenticate(raw_key=secret).key_id == key_id
+
+
+async def test_patch_key_rejects_secret_material_without_echoing_it(api) -> None:
+    created = await create_key(api, name='no-secrets')
+    key_id, secret = created['key']['id'], created['secret']
+    digest = hashlib.sha256(secret.encode('utf-8')).hexdigest()
+    for field, value in (
+        ('key_hash', digest),
+        ('keyHash', digest),
+        ('hash', digest),
+        ('secret', secret),
+        ('key', secret),
+    ):
+        response = await api.patch(f'/api/keys/{key_id}', json={field: value})
+        assert response.status_code == 422, field
+        assert response.json()['error']['details']['field'] == field
+        # 错误体不能把用户传进来的明文/摘要回显出去
+        assert digest not in response.text
+        assert secret not in response.text
+
+
+async def test_patch_key_rejects_unknown_field(api) -> None:
+    created = await create_key(api)
+    response = await api.patch(f'/api/keys/{created["key"]["id"]}', json={'nope': 1})
+    assert response.status_code == 422
+    assert response.json()['error']['details']['field'] == 'nope'
+
+
+async def test_patch_key_rejects_invalid_values(api) -> None:
+    created = await create_key(api)
+    key_id = created['key']['id']
+    for payload in (
+        {'ipAllowlist': ['not-an-ip']},
+        {'variantLimit': 'xx'},
+        {'expiresAt': iso_days_ago(1)},
+        {'tokenQuota': 0},
+        {'maxIps': 0},
+        {'maxIps': 'lots'},
+        {'disabled': 'yes'},
+        {'disabled': 1},
+        {'modelAllowlist': 'glm-5.2'},
+        {'name': ''},
+    ):
+        response = await api.patch(f'/api/keys/{key_id}', json=payload)
+        assert response.status_code == 422, payload
+
+
+async def test_patch_key_ignores_readonly_display_fields(api, runtime) -> None:
+    """前端把 GET 的 KeyView 整个回传时应能更新，只读字段被忽略而不是报错。"""
+    created = await create_key(api, name='ro')
+    key_id = created['key']['id']
+    with runtime.db.write() as conn:
+        conn.execute('UPDATE api_keys SET tokens_used = 12 WHERE id = ?', (key_id,))
+    view = (await api.get(f'/api/keys/{key_id}')).json()
+    view['name'] = 'ro-2'
+    response = await api.patch(f'/api/keys/{key_id}', json=view)
+    assert response.status_code == 200, response.text
+    assert response.json()['name'] == 'ro-2'
+    assert response.json()['tokensUsed'] == 12
+
+
+async def test_patch_key_empty_body_422(api) -> None:
+    created = await create_key(api)
+    response = await api.patch(f'/api/keys/{created["key"]["id"]}', json={})
+    assert response.status_code == 422
+    assert 'fields' in response.json()['error']['details']
+
+
+async def test_patch_unknown_key_404(api) -> None:
+    response = await api.patch('/api/keys/key_missing', json={'name': 'x'})
+    assert response.status_code == 404
+    assert response.json()['error']['code'] == 'key_not_found'
+
+
+async def test_patch_key_is_audited_without_secrets(api, runtime) -> None:
+    created = await create_key(api, name='audited-patch')
+    key_id = created['key']['id']
+    await api.patch(f'/api/keys/{key_id}', json={'name': 'n2', 'disabled': True})
+    row = runtime.db.query_one(
+        "SELECT * FROM audit_logs WHERE action = 'key.update' ORDER BY id DESC"
+    )
+    detail = json.loads(row['detail_json'])
+    assert detail['fields'] == ['name', 'disabled']
+    dumped = json.dumps(dict(row), default=str)
+    assert created['secret'] not in dumped
+    assert hashlib.sha256(created['secret'].encode('utf-8')).hexdigest() not in dumped
+
+
+# ── GET /api/keys/{id}/usage ─────────────────────────────
+async def test_key_usage_empty_returns_zero_filled_days(api) -> None:
+    created = await create_key(api, name='empty-usage')
+    body = (await api.get(f'/api/keys/{created["key"]["id"]}/usage', params={'days': 7})).json()
+    assert body['key']['id'] == created['key']['id']
+    assert body['key']['name'] == 'empty-usage'
+    assert body['days'] == 7
+    assert len(body['daily']) == 7
+    assert body['daily'][-1]['day'] == today_str()
+    assert body['from'] == day_str(6) and body['to'] == today_str()
+    assert all(item['requests'] == 0 and item['tokens'] == 0 for item in body['daily'])
+    assert body['totals'] == {'requests': 0, 'tokensIn': 0, 'tokensOut': 0, 'credits': 0, 'tokens': 0}
+    assert body['lifetime'] == body['totals']
+    assert body['ips'] == []
+    assert body['topModels'] == []
+
+
+async def test_key_usage_window_totals_and_lifetime(api, runtime) -> None:
+    created = await create_key(api, name='window')
+    key_id = created['key']['id']
+    seed_usage(
+        runtime, day=today_str(), key_id=key_id, model='glm-5.2',
+        requests=2, tokens_in=3, tokens_out=4, credits=5,
+    )
+    seed_usage(
+        runtime, day=day_str(2), key_id=key_id, model='glm-5.2',
+        requests=1, tokens_in=1, tokens_out=2, credits=1,
+    )
+    seed_usage(
+        runtime, day=day_str(20), key_id=key_id, model='kimi-k3',
+        requests=10, tokens_in=20, tokens_out=30, credits=40,
+    )
+
+    body = (await api.get(f'/api/keys/{key_id}/usage', params={'days': 7})).json()
+    assert body['totals'] == {'requests': 3, 'tokensIn': 4, 'tokensOut': 6, 'credits': 6, 'tokens': 10}
+    assert body['lifetime'] == {
+        'requests': 13,
+        'tokensIn': 24,
+        'tokensOut': 36,
+        'credits': 46,
+        'tokens': 60,
+    }
+    by_day = {item['day']: item for item in body['daily']}
+    assert by_day[today_str()]['requests'] == 2
+    assert by_day[day_str(2)]['requests'] == 1
+    assert by_day[day_str(1)]['requests'] == 0
+    assert day_str(20) not in by_day  # 窗口外
+
+
+async def test_key_usage_top_models_sorted_with_share(api, runtime) -> None:
+    created = await create_key(api, name='models')
+    key_id = created['key']['id']
+    seed_usage(
+        runtime, day=today_str(), key_id=key_id, model='glm-5.2',
+        requests=3, tokens_in=6, tokens_out=9, credits=3,
+    )
+    seed_usage(
+        runtime, day=today_str(), key_id=key_id, model='kimi-k3',
+        requests=1, tokens_in=1, tokens_out=1, credits=1,
+    )
+    body = (await api.get(f'/api/keys/{key_id}/usage')).json()
+    assert [item['model'] for item in body['topModels']] == ['glm-5.2', 'kimi-k3']
+    assert body['topModels'][0]['tokens'] == 15
+    assert body['topModels'][0]['share'] == 0.75
+    assert body['topModels'][1]['share'] == 0.25
+
+
+async def test_key_usage_ips_newest_first_and_capped(api, runtime) -> None:
+    created = await create_key(api, name='ips')
+    key_id = created['key']['id']
+    base = datetime.now().astimezone()
+    for index in range(105):
+        stamp = (base - timedelta(minutes=index)).isoformat(timespec='seconds')
+        seed_ip(runtime, key_id=key_id, ip=f'10.9.0.{index}', first_seen=stamp, last_seen=stamp)
+    body = (await api.get(f'/api/keys/{key_id}/usage')).json()
+    assert len(body['ips']) == 100
+    assert body['ips'][0]['ip'] == '10.9.0.0'  # last_seen 最新
+    assert body['key']['ipCount'] == 105
+    assert set(body['ips'][0]) == {'ip', 'firstSeen', 'lastSeen'}
+    stamps = [item['lastSeen'] for item in body['ips']]
+    assert stamps == sorted(stamps, reverse=True)
+
+
+async def test_key_usage_hides_secret_and_hash(api, runtime) -> None:
+    created = await create_key(api, name='privacy')
+    key_id, secret = created['key']['id'], created['secret']
+    seed_ip(runtime, key_id=key_id, ip='127.0.0.1')
+    response = await api.get(f'/api/keys/{key_id}/usage')
+    assert response.status_code == 200
+    assert secret not in response.text
+    assert hashlib.sha256(secret.encode('utf-8')).hexdigest() not in response.text
+    assert 'key_hash' not in response.text and 'keyHash' not in response.text
+
+
+async def test_key_usage_isolates_other_keys(api, runtime) -> None:
+    mine = await create_key(api, name='mine')
+    other = await create_key(api, name='other')
+    seed_usage(runtime, day=today_str(), key_id=mine['key']['id'], model='glm-5.2', requests=2, credits=2)
+    seed_usage(runtime, day=today_str(), key_id=other['key']['id'], model='glm-5.2', requests=99, credits=99)
+    body = (await api.get(f'/api/keys/{mine["key"]["id"]}/usage')).json()
+    assert body['totals']['requests'] == 2
+    assert body['lifetime']['credits'] == 2
+
+
+async def test_key_usage_reflects_limits_and_quota(api) -> None:
+    created = await create_key(api, name='limited')
+    key_id = created['key']['id']
+    await api.patch(f'/api/keys/{key_id}', json={'tokenQuota': 1000, 'maxIps': 5, 'disabled': True})
+    body = (await api.get(f'/api/keys/{key_id}/usage')).json()
+    assert body['key']['tokenQuota'] == 1000
+    assert body['key']['maxIps'] == 5
+    assert body['key']['disabled'] is True
+    assert body['key']['ipCount'] == 0
+
+
+async def test_key_usage_bounds_and_404(api) -> None:
+    created = await create_key(api)
+    key_id = created['key']['id']
+    assert (await api.get(f'/api/keys/{key_id}/usage', params={'days': 0})).status_code == 422
+    assert (await api.get(f'/api/keys/{key_id}/usage', params={'days': 91})).status_code == 422
+    assert (await api.get(f'/api/keys/{key_id}/usage', params={'days': 90})).status_code == 200
+    missing = await api.get('/api/keys/key_missing/usage')
+    assert missing.status_code == 404
+    assert missing.json()['error']['code'] == 'key_not_found'

@@ -1,8 +1,10 @@
 import type { ComponentType, SVGProps } from 'react'
 import {
   IconAccounts,
+  IconChat,
   IconGateway,
   IconLogs,
+  IconMonitor,
   IconSettings,
   IconStats,
   IconTasks,
@@ -30,6 +32,18 @@ export const NAV_ITEMS: NavItem[] = [
     label: '任务',
     icon: IconTasks,
     summary: '签到/活跃/保活任务记录',
+  },
+  {
+    to: '/clients',
+    label: '本机',
+    icon: IconMonitor,
+    summary: '五端客户端探测与切号',
+  },
+  {
+    to: '/sessions',
+    label: '会话',
+    icon: IconChat,
+    summary: '会话浏览与跨账号复制',
   },
   {
     to: '/gateway',

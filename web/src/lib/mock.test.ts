@@ -49,11 +49,12 @@ describe('mock 账号数据', () => {
     expect(byId.get('acc_mock_cn_02')?.credits).toBeNull()
   })
 
-  it('health 返回 sidecar 状态', async () => {
+  it('health 返回 sidecar 状态（sidecarDown 时一致为 down）', async () => {
     useMock()
-    const health = await api.health()
-    expect(health.ok).toBe(true)
-    expect(health.sidecar).toBe('down')
+    expect((await api.health()).sidecar).toBe('ready')
+
+    resetMock({ enabled: true, latencyMs: 0, sidecarDown: true })
+    expect((await api.health()).sidecar).toBe('down')
   })
 })
 

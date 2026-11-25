@@ -28,7 +28,7 @@ pnpm test              # vitest + @testing-library/react
 ```
 
 - `VITE_MOCK=1` 时 `src/lib/mock.ts` 接管全部 `/api` 请求（3 个样例账号、登录流程状态推进、积分刷新与签到任务、调度设置、任务日志），不需要先启动 FastAPI。
-- 已实现页面：账号、任务记录、设置；网关 / 日志 / 统计仍是 M3 占位。
+- 已实现页面：账号、任务记录、本机（五端切号）、会话（浏览/复制）、设置；网关 / 日志 / 统计仍是 M3 占位。
 - 主题支持 浅色 / 夜晚 / 跟随系统（顶栏图标与设置页都可切换）：`<html class="night">` 由 index.html 首帧内联脚本应用，避免闪白；偏好存 localStorage `ofa.theme`。
 - 界面不展示任何 token；账号信息只有 `nickname` / `uidMasked`。
 

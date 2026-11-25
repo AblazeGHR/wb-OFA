@@ -189,6 +189,33 @@ export function IconTasks(props: IconProps) {
   )
 }
 
+export function IconMonitor(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
+    </Svg>
+  )
+}
+
+export function IconChat(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 5h16v10H9l-5 4V5z" />
+      <path d="M8 9h8M8 12h5" />
+    </Svg>
+  )
+}
+
+export function IconCopy(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </Svg>
+  )
+}
+
 export function IconSpinner({ className = 'h-4 w-4', ...rest }: IconProps) {
   return (
     <Svg className={`animate-spin ${className}`} {...rest}>

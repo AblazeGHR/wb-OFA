@@ -178,3 +178,107 @@ export interface CheckinLog {
 export interface CheckinLogsResponse {
   logs: CheckinLog[]
 }
+
+/** 五端客户端；`all` 只在切号目标里出现。 */
+export type ClientTarget = 'workbuddy' | 'ide' | 'cli' | 'vscode' | 'jetbrains'
+export type SwitchTarget = ClientTarget | 'all'
+
+/** sidecar 探测结果（字段与 sidecar/src/probe.rs 对齐）。 */
+export interface ClientProbe {
+  target: string
+  installed: boolean
+  running: boolean
+  /** false 表示当前平台拿不到进程状态，`running` 只是未知。 */
+  runningKnown: boolean
+  /** OFA 账号 id；客户端本地只有 uid，无法可靠映射，通常为 null。 */
+  accountId: string | null
+  version: string | null
+  /** 当前平台是否支持对该客户端切号。 */
+  supported: boolean
+  detail?: Record<string, unknown>
+}
+
+/** GET /api/clients */
+export interface ClientsResponse {
+  clients: ClientProbe[]
+  probedAt?: string | null
+  sidecar: SidecarState
+}
+
+export interface SwitchOptions {
+  restart: boolean
+  copySessions?: boolean
+}
+
+/** POST /api/switch；409 switch_in_progress、503 sidecar_unavailable。 */
+export interface SwitchRequest {
+  target: SwitchTarget
+  accountId: string
+  options: SwitchOptions
+}
+
+/** 会话接口当前支持的两端（主服务 model 限定 workbuddy / ide）。 */
+export type SessionsClient = 'workbuddy' | 'ide'
+
+export interface SessionSummary {
+  id: string
+  title: string
+  /** epoch 毫秒。 */
+  updatedAt: number
+  messageCount: number
+  bytes: number
+  workspace: string | null
+}
+
+export interface SessionDetail extends SessionSummary {
+  /** 首条用户消息摘要（截断到 200 字符），没有则为 null。 */
+  firstUserMessage: string | null
+}
+
+export interface SessionsSource {
+  client: SessionsClient
+  accountId: string
+  uid?: string
+  variant?: string
+  roots?: string[]
+}
+
+/** GET /api/sessions?client=&accountId= */
+export interface SessionsResponse {
+  sessions: SessionSummary[]
+  source: SessionsSource
+  /** 索引损坏被跳过的会话数（有才返回）。 */
+  skipped?: number
+}
+
+export interface SessionCopyOptions {
+  restart: boolean
+}
+
+/** POST /api/sessions/copy；409 session_copy_in_progress。 */
+export interface SessionCopyRequest {
+  client: SessionsClient
+  fromAccountId: string
+  toAccountId: string
+  sessionIds: string[]
+  options: SessionCopyOptions
+}
+
+export type SessionCopyStatus = 'copied' | 'already' | 'error'
+
+/** sidecar 的单个会话复制结果。 */
+export interface SessionCopyItem {
+  sourceId: string
+  newId: string
+  status: SessionCopyStatus
+  error?: { code?: string; message?: string } | null
+  workspace?: string | null
+}
+
+/** 关联建议：只随 job 返回，落库在下一片。 */
+export interface SessionLinkSuggestion {
+  client: SessionsClient
+  sourceAccountId: string
+  sourceSessionId?: string
+  copies: Array<{ accountId: string; sessionId: string; updatedAt?: string }>
+}

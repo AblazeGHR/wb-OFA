@@ -9,7 +9,7 @@ import {
 import type { Account, Job } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
-import { IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
+import { IconCheck, IconMonitor, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
 import { CreditsMeter } from './CreditsMeter'
 import { accountInitials, statusTone } from './presentation'
 import { useAccountJob } from '../jobs/useAccountJob'
@@ -17,6 +17,8 @@ import { useAccountJob } from '../jobs/useAccountJob'
 export interface AccountCardProps {
   account: Account
   onDelete: (account: Account) => void
+  /** 打开切号弹窗（预填该账号）。 */
+  onSwitch: (account: Account) => void
 }
 
 function jobLine(job: Job | null, doneLabel: string, runningLabel: string): string | null {
@@ -29,7 +31,7 @@ function jobLine(job: Job | null, doneLabel: string, runningLabel: string): stri
 }
 
 /** 账号卡片视图：一屏能看全昵称、版本、状态、积分与数据新鲜度。 */
-export function AccountCard({ account, onDelete }: AccountCardProps) {
+export function AccountCard({ account, onDelete, onSwitch }: AccountCardProps) {
   const refresh = useAccountJob('credits')
   const checkin = useAccountJob('checkin')
 
@@ -136,6 +138,19 @@ export function AccountCard({ account, onDelete }: AccountCardProps) {
           <IconTrash />
         </Button>
       </div>
+
+      <Button
+        size="sm"
+        variant="secondary"
+        className="mt-1.5 w-full"
+        onClick={() => onSwitch(account)}
+        aria-label={`切换账号到 ${displayName}`}
+        title="把该账号写入所选客户端"
+        data-testid={`switch-${account.id}`}
+      >
+        <IconMonitor />
+        切换账号到客户端
+      </Button>
     </article>
   )
 }

@@ -14,6 +14,7 @@ import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog
 import { useAccounts } from '../../features/accounts/queries'
 import { LoginDialog } from '../../features/auth/LoginDialog'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
+import { SwitchDialog } from '../../features/switch/SwitchDialog'
 import { JobProgressBanner } from '../../features/jobs/JobProgressBanner'
 import { useAccountJob } from '../../features/jobs/useAccountJob'
 import { useJobToast, useStartErrorToast } from '../../features/jobs/useJobToast'
@@ -44,6 +45,7 @@ export default function AccountsPage() {
   const [view, setView] = useState<ViewMode>(readViewMode)
   const [loginOpen, setLoginOpen] = useState(false)
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null)
+  const [accountToSwitch, setAccountToSwitch] = useState<Account | null>(null)
   const refreshAll = useAccountJob('credits')
   const checkinAll = useAccountJob('checkin')
   const now = useNow()
@@ -209,7 +211,12 @@ export default function AccountsPage() {
         view === 'cards' ? (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="accounts-cards">
             {accounts.map((account) => (
-              <AccountCard key={account.id} account={account} onDelete={setAccountToDelete} />
+              <AccountCard
+                key={account.id}
+                account={account}
+                onDelete={setAccountToDelete}
+                onSwitch={setAccountToSwitch}
+              />
             ))}
           </div>
         ) : (
@@ -223,6 +230,11 @@ export default function AccountsPage() {
 
       <LoginDialog open={loginOpen} onClose={() => setLoginOpen(false)} />
       <DeleteAccountDialog account={accountToDelete} onClose={() => setAccountToDelete(null)} />
+      <SwitchDialog
+        open={accountToSwitch !== null}
+        accountId={accountToSwitch?.id}
+        onClose={() => setAccountToSwitch(null)}
+      />
     </div>
   )
 }

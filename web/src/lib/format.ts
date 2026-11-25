@@ -101,6 +101,26 @@ export function isExpiredAt(expiresAt: string | null | undefined, nowMs: number)
   return date.getTime() <= nowMs
 }
 
+/** 字节数：`1.2 MB`。 */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return PLACEHOLDER
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`
+}
+
+/** epoch 毫秒 → 相对时间（会话列表用）。 */
+export function formatEpochRelative(epochMs: number | null | undefined, nowMs: number): string {
+  if (epochMs === null || epochMs === undefined || !Number.isFinite(epochMs)) return PLACEHOLDER
+  return formatRelative(new Date(epochMs).toISOString(), nowMs)
+}
+
 /** 服务运行时长：`3 小时 12 分`。 */
 export function formatUptime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return PLACEHOLDER
@@ -151,9 +171,13 @@ export function flowStatusLabel(status: LoginFlowStatus): string {
   }
 }
 
-/** 任务进度文案：`2 / 3`。 */
+/** 任务进度文案：计数任务 `2 / 3`，切号/会话复制按百分比。 */
 export function formatJobProgress(job: Job): string {
   const total = job.total > 0 ? job.total : 0
+  if (job.type === 'switch.run' || job.type === 'session.copy') {
+    const percent = total > 0 ? Math.min(100, Math.round((job.progress / total) * 100)) : 0
+    return `${percent}%`
+  }
   return total > 0 ? `${Math.min(job.progress, total)} / ${total}` : `${job.progress}`
 }
 

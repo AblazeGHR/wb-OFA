@@ -5,6 +5,8 @@ import { AppShell } from './app/layout/AppShell'
 // 路由级代码分割：首屏只下载壳 + 账号页，其余页面各自成 chunk
 const AccountsPage = lazy(() => import('./app/pages/AccountsPage'))
 const TasksPage = lazy(() => import('./app/pages/TasksPage'))
+const ClientsPage = lazy(() => import('./app/pages/ClientsPage'))
+const SessionsPage = lazy(() => import('./app/pages/SessionsPage'))
 const SettingsPage = lazy(() => import('./app/pages/SettingsPage'))
 const GatewayPage = lazy(() => import('./app/pages/GatewayPage'))
 const LogsPage = lazy(() => import('./app/pages/LogsPage'))
@@ -17,6 +19,8 @@ export default function App() {
         <Route index element={<Navigate to="/accounts" replace />} />
         <Route path="accounts" element={<AccountsPage />} />
         <Route path="tasks" element={<TasksPage />} />
+        <Route path="clients" element={<ClientsPage />} />
+        <Route path="sessions" element={<SessionsPage />} />
         <Route path="gateway" element={<GatewayPage />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="stats" element={<StatsPage />} />

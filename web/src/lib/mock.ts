@@ -1,5 +1,6 @@
 import { isTerminalFlowStatus, isTerminalJobStatus } from './format'
 import { MOCK_QR_PNG_DATA_URL } from './mock-qr'
+import { createGatewayMockState, handleGatewayMock, type GatewayMockState } from './mock-gateway'
 import type {
   Account,
   AccountsSnapshot,
@@ -23,6 +24,10 @@ import type {
   SessionSummary,
   SessionsClient,
   SessionsResponse,
+  GatewaySettings,
+  KeyView,
+  RequestLogEntry,
+  StatsDailyPoint,
   ScheduleTimes,
   Settings,
   SwitchRequest,
@@ -68,6 +73,11 @@ export interface MockOptions {
   sessionCounts?: Partial<Record<SessionsClient, number>>
   /** 覆盖会话 id（用于复制结果 copied/already/error 的确定性断言）。 */
   sessionIds?: Partial<Record<SessionsClient, string[]>>
+  /** 网关管理面：密钥 / 日志 / 用量 / 设置。 */
+  gatewayKeys?: KeyView[]
+  gatewayLogs?: RequestLogEntry[]
+  gatewayUsage?: StatsDailyPoint[]
+  gatewaySettings?: GatewaySettings
 }
 
 interface MockJobState {
@@ -103,6 +113,7 @@ interface MockState {
   sessions: Map<string, SessionSummary[]>
   sessionCounts: { workbuddy: number; ide: number }
   sessionIds: Partial<Record<SessionsClient, string[]>>
+  gateway: GatewayMockState
   checkinLogs: CheckinLog[]
   nextLogId: number
   /** 最近的请求，供测试断言“只提交改动项”之类的行为。 */
@@ -288,6 +299,12 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
       ide: options.sessionCounts?.ide ?? 6,
     },
     sessionIds: structuredClone(options.sessionIds ?? {}),
+    gateway: createGatewayMockState({
+      keys: options.gatewayKeys,
+      logs: options.gatewayLogs,
+      usage: options.gatewayUsage,
+      settings: options.gatewaySettings,
+    }),
     checkinLogs: logs,
     nextLogId: logs.reduce((max, log) => Math.max(max, log.id), 0),
     requests: [],
@@ -1122,6 +1139,9 @@ function handleRequest(request: MockRequest): MockResult {
       return handleDeleteAccount(accountId)
     }
   }
+
+  const gatewayResult = handleGatewayMock(state.gateway, request)
+  if (gatewayResult) return gatewayResult
 
   return { status: 404, body: errorBody('invalid_request', `mock 未实现 ${method} ${path}`) }
 }

@@ -5,11 +5,25 @@ import type {
   ApiErrorBody,
   CheckinLogsResponse,
   ClientsResponse,
+  GatewayProtocol,
+  GatewaySettings,
+  GatewaySettingsPatch,
   Health,
   Job,
   JobAccepted,
   JobStatus,
   JobsResponse,
+  KeyCreateRequest,
+  KeySecretResponse,
+  KeysResponse,
+  KeyUpdateRequest,
+  KeyUsageResponse,
+  LogsResponse,
+  StatsDailyResponse,
+  StatsHourlyResponse,
+  StatsKeysResponse,
+  StatsModelsResponse,
+  StatsOverviewResponse,
   LoginFlow,
   LoginStartRequest,
   LoginStartResponse,
@@ -49,7 +63,7 @@ export class ApiError extends Error {
   }
 }
 
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 interface RequestOptions {
   method?: HttpMethod
@@ -238,6 +252,117 @@ export const api = {
   ): Promise<CheckinLogsResponse> {
     const query = toQueryString({ accountId: params.accountId, limit: params.limit })
     return request<CheckinLogsResponse>(`/api/checkin/logs${query}`, { signal })
+  },
+
+  /* ── 网关管理面（契约 §4）──────────────────────────── */
+
+  /** GET /api/keys */
+  listKeys(params: { limit?: number } = {}, signal?: AbortSignal): Promise<KeysResponse> {
+    const query = toQueryString({ limit: params.limit })
+    return request<KeysResponse>(`/api/keys${query}`, { signal })
+  },
+
+  /** POST /api/keys —— 201，secret 只在此响应里出现一次。 */
+  createKey(payload: KeyCreateRequest, signal?: AbortSignal): Promise<KeySecretResponse> {
+    return request<KeySecretResponse>('/api/keys', { method: 'POST', body: payload, signal })
+  },
+
+  /** GET /api/keys/{id} */
+  getKey(id: string, signal?: AbortSignal): Promise<KeysResponse['keys'][number]> {
+    return request<KeysResponse['keys'][number]>(`/api/keys/${encodeURIComponent(id)}`, { signal })
+  },
+
+  /** PATCH /api/keys/{id} —— 只改传入字段；密钥材料字段会被后端 422。 */
+  patchKey(id: string, patch: KeyUpdateRequest, signal?: AbortSignal): Promise<KeysResponse['keys'][number]> {
+    return request<KeysResponse['keys'][number]>(`/api/keys/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+      signal,
+    })
+  },
+
+  /** DELETE /api/keys/{id} */
+  async deleteKey(id: string): Promise<void> {
+    await request<unknown>(`/api/keys/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  /** POST /api/keys/{id}/rotate —— 旧明文立即失效，新 secret 只此一次。 */
+  rotateKey(id: string, signal?: AbortSignal): Promise<KeySecretResponse> {
+    return request<KeySecretResponse>(`/api/keys/${encodeURIComponent(id)}/rotate`, {
+      method: 'POST',
+      signal,
+    })
+  },
+
+  /** GET /api/keys/{id}/usage?days=30 */
+  getKeyUsage(id: string, days = 30, signal?: AbortSignal): Promise<KeyUsageResponse> {
+    const query = toQueryString({ days })
+    return request<KeyUsageResponse>(`/api/keys/${encodeURIComponent(id)}/usage${query}`, {
+      signal,
+    })
+  },
+
+  /** GET /api/logs —— keyset 分页，nextCursor 为上一页最后一条 id。 */
+  listLogs(
+    params: {
+      limit?: number
+      cursor?: string
+      keyId?: string
+      model?: string
+      status?: string
+      protocol?: GatewayProtocol | ''
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<LogsResponse> {
+    const query = toQueryString({
+      limit: params.limit,
+      cursor: params.cursor,
+      keyId: params.keyId,
+      model: params.model,
+      status: params.status,
+      protocol: params.protocol,
+    })
+    return request<LogsResponse>(`/api/logs${query}`, { signal })
+  },
+
+  /** GET /api/stats/overview */
+  statsOverview(signal?: AbortSignal): Promise<StatsOverviewResponse> {
+    return request<StatsOverviewResponse>('/api/stats/overview', { signal })
+  },
+
+  /** GET /api/stats/daily?days= */
+  statsDaily(days = 14, signal?: AbortSignal): Promise<StatsDailyResponse> {
+    const query = toQueryString({ days })
+    return request<StatsDailyResponse>(`/api/stats/daily${query}`, { signal })
+  },
+
+  /** GET /api/stats/hourly?hours= */
+  statsHourly(hours = 24, signal?: AbortSignal): Promise<StatsHourlyResponse> {
+    const query = toQueryString({ hours })
+    return request<StatsHourlyResponse>(`/api/stats/hourly${query}`, { signal })
+  },
+
+  /** GET /api/stats/models */
+  statsModels(signal?: AbortSignal): Promise<StatsModelsResponse> {
+    return request<StatsModelsResponse>('/api/stats/models', { signal })
+  },
+
+  /** GET /api/stats/keys */
+  statsKeys(signal?: AbortSignal): Promise<StatsKeysResponse> {
+    return request<StatsKeysResponse>('/api/stats/keys', { signal })
+  },
+
+  /** GET /api/gateway/settings —— 模型别名 + 日志保留天数。 */
+  getGatewaySettings(signal?: AbortSignal): Promise<GatewaySettings> {
+    return request<GatewaySettings>('/api/gateway/settings', { signal })
+  },
+
+  /** PUT /api/gateway/settings —— 部分更新；非法值 422（details.field）。 */
+  updateGatewaySettings(
+    patch: GatewaySettingsPatch,
+    signal?: AbortSignal,
+  ): Promise<GatewaySettings> {
+    return request<GatewaySettings>('/api/gateway/settings', { method: 'PUT', body: patch, signal })
   },
 
   /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */

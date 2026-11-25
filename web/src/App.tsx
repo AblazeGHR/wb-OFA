@@ -8,7 +8,7 @@ const TasksPage = lazy(() => import('./app/pages/TasksPage'))
 const ClientsPage = lazy(() => import('./app/pages/ClientsPage'))
 const SessionsPage = lazy(() => import('./app/pages/SessionsPage'))
 const SettingsPage = lazy(() => import('./app/pages/SettingsPage'))
-const GatewayPage = lazy(() => import('./app/pages/GatewayPage'))
+const KeysPage = lazy(() => import('./app/pages/KeysPage'))
 const LogsPage = lazy(() => import('./app/pages/LogsPage'))
 const StatsPage = lazy(() => import('./app/pages/StatsPage'))
 
@@ -21,7 +21,7 @@ export default function App() {
         <Route path="tasks" element={<TasksPage />} />
         <Route path="clients" element={<ClientsPage />} />
         <Route path="sessions" element={<SessionsPage />} />
-        <Route path="gateway" element={<GatewayPage />} />
+        <Route path="gateway" element={<KeysPage />} />
         <Route path="logs" element={<LogsPage />} />
         <Route path="stats" element={<StatsPage />} />
         <Route path="settings" element={<SettingsPage />} />

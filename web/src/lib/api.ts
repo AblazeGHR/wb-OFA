@@ -245,6 +245,11 @@ export const api = {
   },
 }
 
+/** 401：需要管理端 token，UI 据此展示输入框而不是泛化错误。 */
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401
+}
+
 /** UI 展示用错误文案；永不包含 token 或原始报文。 */
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.message

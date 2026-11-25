@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
-import { describeError } from '../../lib/api'
+import { describeError, isUnauthorized } from '../../lib/api'
 import { usePageVisible } from '../../lib/usePageVisible'
 import { useAccounts } from '../../features/accounts/queries'
 import { DEFAULT_LOG_LIMIT, LOG_LIMIT_OPTIONS, useCheckinLogs } from '../../features/tasks/queries'
 import { LogTable } from '../../features/tasks/LogTable'
 import { Button } from '../ui/Button'
+import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 import { Skeleton } from '../ui/Skeleton'
 import { IconAlert, IconRefresh, IconTasks } from '../ui/icons'
 
@@ -123,15 +124,20 @@ export default function TasksPage() {
       {logsQuery.isError ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
         >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载任务记录：{describeError(logsQuery.error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void logsQuery.refetch()}>
-            重试
-          </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <IconAlert className="h-4 w-4 shrink-0" />
+              无法加载任务记录：{describeError(logsQuery.error)}
+            </span>
+            <Button size="sm" variant="secondary" onClick={() => void logsQuery.refetch()}>
+              重试
+            </Button>
+          </div>
+          {isUnauthorized(logsQuery.error) ? (
+            <AdminTokenPrompt onRetried={() => void logsQuery.refetch()} />
+          ) : null}
         </div>
       ) : null}
 

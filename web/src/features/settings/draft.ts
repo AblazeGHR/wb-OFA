@@ -24,9 +24,10 @@ export const SCHEDULE_HINT: Record<ScheduleKind, string> = {
 /** 契约约束：每组最多 6 个时刻。 */
 export const MAX_TIMES_PER_SCHEDULE = 6
 
-export const CACHE_TTL_MIN_SEC = 1
-export const CACHE_TTL_MAX_SEC = 86_400
-export const STALE_MIN_SEC = 1
+/** 与后端 settings_store 的校验范围严格一致。 */
+export const CACHE_TTL_MIN_SEC = 0
+export const CACHE_TTL_MAX_SEC = 3_600
+export const STALE_MIN_SEC = 60
 export const STALE_MAX_SEC = 86_400
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -94,8 +95,9 @@ export function validateSettingsDraft(draft: Settings): string[] {
   for (const kind of SCHEDULE_KINDS) {
     const group = draft.scheduler[kind]
     const label = SCHEDULE_LABEL[kind]
-    if (group.enabled && group.times.length === 0) {
-      problems.push(`${label}已开启，但还没有设置时刻`)
+    // 后端要求 times 非空（即便 enabled=false），这里提前拦住
+    if (group.times.length === 0) {
+      problems.push(`${label}至少需要 1 个时刻`)
     }
     if (group.times.length > MAX_TIMES_PER_SCHEDULE) {
       problems.push(`${label}最多 ${MAX_TIMES_PER_SCHEDULE} 个时刻`)

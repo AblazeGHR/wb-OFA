@@ -230,7 +230,11 @@ describe('mock 设置接口', () => {
     ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
 
     await expect(
-      api.updateSettings({ credits: { cacheTtlSec: 0 } }),
+      api.updateSettings({ credits: { cacheTtlSec: 3_601 } }),
+    ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
+
+    await expect(
+      api.updateSettings({ scheduler: { active: { times: [] } } }),
     ).rejects.toMatchObject({ status: 422, code: 'invalid_request' })
 
     expect(mockSettings().scheduler.checkin.times).toEqual(['09:00'])

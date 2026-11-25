@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { describeError } from '../../lib/api'
+import { describeError, isUnauthorized } from '../../lib/api'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
 import { formatRelative } from '../../lib/format'
@@ -13,6 +13,7 @@ import { AccountTable } from '../../features/accounts/AccountTable'
 import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog'
 import { useAccounts } from '../../features/accounts/queries'
 import { LoginDialog } from '../../features/auth/LoginDialog'
+import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 import { JobProgressBanner } from '../../features/jobs/JobProgressBanner'
 import { useAccountJob } from '../../features/jobs/useAccountJob'
 import { useJobToast, useStartErrorToast } from '../../features/jobs/useJobToast'
@@ -166,15 +167,18 @@ export default function AccountsPage() {
       {isError ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
         >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载账号：{describeError(error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
-            重试
-          </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <IconAlert className="h-4 w-4 shrink-0" />
+              无法加载账号：{describeError(error)}
+            </span>
+            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+              重试
+            </Button>
+          </div>
+          {isUnauthorized(error) ? <AdminTokenPrompt onRetried={() => void refetch()} /> : null}
         </div>
       ) : null}
 

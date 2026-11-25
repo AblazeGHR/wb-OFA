@@ -79,10 +79,11 @@ export function formatRelative(iso: string | null | undefined, nowMs: number): s
  */
 export function formatCreditsAge(credits: Credits | null, nowMs: number): string {
   if (!credits) return '未查询'
-  if (!credits.updatedAt) return credits.stale ? '已过期' : '未查询'
-  const relative = formatRelative(credits.updatedAt, nowMs)
+  const relative = credits.updatedAt ? formatRelative(credits.updatedAt, nowMs) : null
+  // 后端失败时保留旧值、只写 credits_error；从未成功过时 updatedAt 为 null
+  if (credits.error) return relative ? `更新失败 · ${relative}` : '更新失败'
+  if (!relative) return credits.stale ? '已过期' : '未查询'
   if (credits.stale) return `已过期 · ${relative}`
-  if (credits.error) return `更新失败 · ${relative}`
   return relative
 }
 
@@ -154,6 +155,12 @@ export function flowStatusLabel(status: LoginFlowStatus): string {
 export function formatJobProgress(job: Job): string {
   const total = job.total > 0 ? job.total : 0
   return total > 0 ? `${Math.min(job.progress, total)} / ${total}` : `${job.progress}`
+}
+
+/** 任务完成文案：total=0（无事可做）时不说 0/0。 */
+export function formatJobDone(job: Job, label: string): string {
+  if (job.total <= 0) return `${label}（没有需要处理的账号）`
+  return `${label}（${formatJobProgress(job)}）`
 }
 
 /** 任务错误文案；兼容结构化 error 与纯文本。 */

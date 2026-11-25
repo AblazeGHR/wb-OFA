@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { describeError } from '../../lib/api'
+import { describeError, isUnauthorized } from '../../lib/api'
 import { cn } from '../../lib/cn'
 import { useTheme } from '../../lib/theme'
 import type { ScheduleKind, Settings } from '../../lib/types'
@@ -29,6 +29,7 @@ import {
 } from '../../features/settings/draft'
 import { useSaveSettings, useSettings } from '../../features/settings/queries'
 import { ThemePicker } from '../../features/settings/ThemePicker'
+import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 
 const INPUT_CLASSES =
   'h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-sm tabular-nums text-slate-900 ' +
@@ -192,15 +193,18 @@ export default function SettingsPage() {
       {isError ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
         >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载设置：{describeError(error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
-            重试
-          </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <IconAlert className="h-4 w-4 shrink-0" />
+              无法加载设置：{describeError(error)}
+            </span>
+            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+              重试
+            </Button>
+          </div>
+          {isUnauthorized(error) ? <AdminTokenPrompt onRetried={() => void refetch()} /> : null}
         </div>
       ) : null}
 
@@ -208,10 +212,13 @@ export default function SettingsPage() {
         <div
           role="alert"
           data-testid="settings-save-error"
-          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
         >
-          <IconAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>保存失败：{describeError(saveMutation.error)}</span>
+          <div className="flex items-start gap-2">
+            <IconAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>保存失败：{describeError(saveMutation.error)}</span>
+          </div>
+          {isUnauthorized(saveMutation.error) ? <AdminTokenPrompt /> : null}
         </div>
       ) : null}
 
@@ -284,8 +291,10 @@ export default function SettingsPage() {
                             <button
                               type="button"
                               aria-label={`移除 ${SCHEDULE_LABEL[kind]} ${time}`}
+                              title={group.times.length <= 1 ? '至少保留 1 个时刻' : '移除'}
+                              disabled={group.times.length <= 1}
                               onClick={() => updateScheduler(kind, { times: removeTime(group.times, time) })}
-                              className="text-slate-400 transition-colors hover:text-rose-500"
+                              className="text-slate-400 transition-colors hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-slate-400"
                             >
                               <IconClose className="h-3 w-3" />
                             </button>
@@ -403,7 +412,8 @@ export default function SettingsPage() {
             ) : null}
 
             <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">
-              两段均为 {CACHE_TTL_MIN_SEC}-{CACHE_TTL_MAX_SEC} 秒的整数；过期阈值通常不小于缓存有效期。
+              缓存有效期 {CACHE_TTL_MIN_SEC}-{CACHE_TTL_MAX_SEC} 秒，过期阈值 {STALE_MIN_SEC}-
+              {STALE_MAX_SEC} 秒（与后端校验范围一致）；阈值通常不小于缓存有效期。
             </p>
           </section>
 

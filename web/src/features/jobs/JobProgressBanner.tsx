@@ -1,5 +1,5 @@
 import { cn } from '../../lib/cn'
-import { formatJobProgress, isTerminalJobStatus, jobErrorMessage } from '../../lib/format'
+import { formatJobDone, formatJobProgress, isTerminalJobStatus, jobErrorMessage } from '../../lib/format'
 import type { Job } from '../../lib/types'
 
 export interface JobProgressBannerProps {
@@ -34,7 +34,7 @@ export function JobProgressBanner({
           {running
             ? job.message || runningLabel
             : job.status === 'done'
-              ? `${doneLabel}（${formatJobProgress(job)}）`
+              ? formatJobDone(job, doneLabel)
               : jobErrorMessage(job)}
         </span>
         <span className="shrink-0 tabular-nums text-slate-400 dark:text-slate-500">

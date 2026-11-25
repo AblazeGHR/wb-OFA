@@ -1,9 +1,9 @@
-import { describeError } from '../../lib/api'
+import { describeError, isUnauthorized } from '../../lib/api'
 import { formatUptime } from '../../lib/format'
 import { cn } from '../../lib/cn'
 import { useServiceHealth } from './useServiceHealth'
 
-type State = 'checking' | 'ok' | 'degraded' | 'offline'
+type State = 'checking' | 'ok' | 'degraded' | 'offline' | 'unauthorized'
 
 function resolveState(
   status: 'pending' | 'error' | 'success',
@@ -20,6 +20,7 @@ const DOT_CLASSES: Record<State, string> = {
   ok: 'bg-emerald-500',
   degraded: 'bg-amber-500',
   offline: 'bg-rose-500',
+  unauthorized: 'bg-amber-500',
 }
 
 const LABEL: Record<State, string> = {
@@ -27,15 +28,20 @@ const LABEL: Record<State, string> = {
   ok: '服务正常',
   degraded: '服务正常 · sidecar 未运行',
   offline: '服务未连接',
+  unauthorized: '需要管理端 token',
 }
 
 /** 顶栏服务状态徽标：一眼看出后端是否可用、sidecar 是否就绪。 */
 export function ServiceStatus() {
   const query = useServiceHealth()
-  const state = resolveState(query.status === 'success' ? 'success' : query.status, query.data)
+  const unauthorized = isUnauthorized(query.error)
+  const state = unauthorized
+    ? 'unauthorized'
+    : resolveState(query.status === 'success' ? 'success' : query.status, query.data)
   const data = query.data
-  const detail =
-    state === 'offline'
+  const detail = unauthorized
+    ? 'OFA_ADMIN_TOKEN 已启用：在页面错误提示里填入 token 后重试'
+    : state === 'offline'
       ? describeError(query.error) || '无法连接本机服务'
       : data
         ? `v${data.version} · 已运行 ${formatUptime(data.uptimeSec)}`
@@ -56,7 +62,7 @@ export function ServiceStatus() {
           'truncate text-xs font-medium',
           state === 'offline'
             ? 'text-rose-600 dark:text-rose-400'
-            : state === 'degraded'
+            : state === 'degraded' || state === 'unauthorized'
               ? 'text-amber-600 dark:text-amber-400'
               : 'text-slate-600 dark:text-slate-300',
         )}

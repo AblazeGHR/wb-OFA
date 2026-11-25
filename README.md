@@ -12,7 +12,31 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 - [API 契约](docs/API_CONTRACT.md)
 - [数据库 Schema](docs/DB_SCHEMA.md)
 
-开发状态：M1（账号登录与账号库）进行中。
+## 当前能力（P0 + P1）
+
+- **账号**：国内/国际版扫码登录、独立账号库、DPAPI 加密凭据、实时积分与到期、签到/活跃/保活、自动轮换（CLI）。
+- **切号**：WorkBuddy、CodeBuddy IDE、CodeBuddy CLI、VS Code 插件、JetBrains 插件五端；`all` 扇出与部分失败聚合。
+- **会话**：三端会话枚举/详情/复制（新 id、源不变）、关联组持久化、增量同步（append/conflict/overwrite）。
+- **网关**：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`count_tokens`、`/v1/models`；账号池选号/冷却/粘性、401 刷新、真流式透传。
+- **密钥与治理**：多密钥、配额、IP/CIDR 与模型白名单、版本限制、轮换/停用；请求日志、日/时用量、积分、P50/P95、模型目录、测试台。
+- **本机统计**：CodeBuddy CLI、WorkBuddy 国内/国际、IDE/VS Code 插件会话的 Token 统计（只读、增量缓存、不存正文）。
+- **界面**：Web GUI（含夜晚主题）、REST API、`ofa` CLI。
+
+P2 明确不做：自动更新/签名发布、PostgreSQL 异地备份、红包/抽奖等运营彩蛋。
+
+## 安全默认
+
+- 仅绑定 `127.0.0.1`；反代头（`X-Forwarded-*`）在未设 `OFA_ADMIN_TOKEN` 时直接 401。
+- sidecar 由主服务自动拉起并共享一次性 `OFA_SIDECAR_TOKEN`；会话 id 与 `roots` 有白名单与路径包含校验。
+- 请求体上限 `/api` 1MB、`/v1` 32MB；HTML 带 CSP/nosniff/no-referrer。
+- 管理 token 在浏览器只存 `sessionStorage`；网关密钥只存 SHA-256，明文仅创建/轮换时展示一次。
+
+## 首次人工验收（无法自动化的部分）
+
+1. `start.ps1 -Open` 后扫码登录 1 个账号（真实二维码）。
+2. 在“本机”页对 CodeBuddy CLI 执行一次切号（会写 `~/.codebuddy/settings.json`，CLI 运行中会提示重启会话）。
+3. 创建一把网关密钥，用任意 OpenAI 客户端请求 `/v1/models` 与 `/v1/chat/completions`。
+4. 打开“Token 统计”点一次“重新扫描”，确认真实数据与图表。
 
 ## 构建与运行（自包含）
 

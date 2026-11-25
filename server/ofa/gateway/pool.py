@@ -12,6 +12,12 @@
 - **粘性**：同一会话（会话键 = 客户端会话头或首条用户消息的哈希）在 TTL 内回到同一
   账号，避免多账号交替导致上游侧会话/缓存失效。
 - **并发**：单账号在途数上限 `gateway_max_inflight`，超过就跳过该号。
+- **模型限额台账**：软限流（429 / `soft_rate`）带 `model` 时，按 (账号, 模型) 留痕
+  ——首次命中时刻、预计解锁时刻、命中次数，由 `rate_limits()` 对外提供（管理端
+  `GET /api/rate-limits` 用它显示「N 个模型受限」）。**只记经本网关转发的请求**：
+  客户端（CLI / IDE）自己直连上游产生的限额不经过 `penalize()`，因此不在台账里。
+  台账与冷却一样只存内存，进程重启即清；它不参与选号（`model_blocked` 的
+  `model_cooldowns` 才是会影响选号的模型级负缓存）。
 
 线程/协程安全：所有可变状态都在 `threading.RLock` 内读写，临界区里**不做 I/O**
 （DB 快照在加锁前取好），因此 async 代码里直接调用不会阻塞事件循环的其它任务。
@@ -94,6 +100,19 @@ class Selection:
 
 
 @dataclass
+class _ModelEvent:
+    """单 (账号, 模型) 的软限流留痕。对外字段是 `firstSeenAt` / `resetAt` / `hitCount`。
+
+    `first_seen` / `reset_at` 与池内其它时刻同刻度（默认 `time.monotonic`），**不是** epoch；
+    `AccountPool.rate_limits()` 读的时候按「距现在还剩多少秒」平移到墙上时钟。
+    """
+
+    first_seen: float
+    reset_at: float
+    hit_count: int = 1
+
+
+@dataclass
 class _AccountState:
     """单账号可变状态（只在池锁内读写）。"""
 
@@ -105,6 +124,8 @@ class _AccountState:
     failures: int = 0
     last_error: str = ''
     model_cooldowns: dict[str, float] = field(default_factory=dict)
+    #: model -> 软限流留痕（只做展示台账，不参与选号；过期条目在 `rate_limits()` 读取时清理）。
+    model_events: dict[str, _ModelEvent] = field(default_factory=dict)
 
     def cooling(self, now: float) -> bool:
         return self.cooldown_until > now
@@ -119,11 +140,15 @@ class AccountPool:
         settings: Settings,
         *,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
         rng: random.Random | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self._clock = clock
+        #: 墙上时钟（epoch 秒）。只用于把池内相对时刻换算成 `rate_limits()` 的毫秒时间戳，
+        #: 判断冷却/是否过期一律用 `_clock`（monotonic，测试可注入）。
+        self._wall_clock = wall_clock
         self._rng = rng or random.Random()
         self._lock = threading.RLock()
         self._states: dict[str, _AccountState] = {}
@@ -175,6 +200,50 @@ class AccountPool:
             self._states.clear()
             self._sticky.clear()
             self._selections.clear()
+
+    # ── 模型限额台账 ──────────────────────────────────────
+    def rate_limits(self) -> list[dict[str, Any]]:
+        """当前仍生效的「按 (账号, 模型) 软限流」台账（线程安全的只读快照）。
+
+        返回 `[{accountId, limited: [{model, resetAt, firstSeenAt, hitCount}]}]`：
+
+        - `resetAt` / `firstSeenAt` 是 **epoch 毫秒**（前端直接与 `Date.now()` 比，不用再解析
+          ISO），由池内相对时刻按「距现在多少秒」平移得到；
+        - 只含 `resetAt > now` 的条目，并在读取时把过期条目从内存里清掉（台账不会无限膨胀）；
+        - 账号按 `accountId` 升序；账号内按 `resetAt` 升序（最早解锁的最有行动价值），
+          同一时刻按模型名排序保证输出稳定；
+        - 没有任何生效限额时返回空列表（调用方无需区分 `null` 与 `[]`）。
+
+        口径：只包含**经本网关转发**时观察到的 429 / `soft_rate`。客户端（CLI / IDE）
+        自己直连上游产生的限额不经过 `penalize()`，因此不会出现在这里。
+        """
+        now = self._clock()
+        wall_ms = int(self._wall_clock() * 1000)
+        accounts: list[dict[str, Any]] = []
+        with self._lock:
+            for account_id, state in self._states.items():
+                if not state.model_events:
+                    continue
+                expired = [
+                    name for name, event in state.model_events.items() if event.reset_at <= now
+                ]
+                for model in expired:
+                    state.model_events.pop(model, None)
+                if not state.model_events:
+                    continue
+                limited = [
+                    {
+                        'model': model,
+                        'resetAt': _to_epoch_ms(event.reset_at, now, wall_ms),
+                        'firstSeenAt': _to_epoch_ms(event.first_seen, now, wall_ms),
+                        'hitCount': int(event.hit_count),
+                    }
+                    for model, event in state.model_events.items()
+                ]
+                limited.sort(key=lambda item: (item['resetAt'], item['model']))
+                accounts.append({'accountId': account_id, 'limited': limited})
+        accounts.sort(key=lambda item: item['accountId'])
+        return accounts
 
     # ── 选号 ─────────────────────────────────────────────
     def acquire(
@@ -400,6 +469,9 @@ class AccountPool:
 
         `model_blocked`（上游 11102「该后端无此模型」）只做 (账号, 模型) 负缓存：
         账号本身是健康的，换模型还能用，不能整号冷却。
+
+        `kind=soft_rate` 且 `model` 非空时**额外**记一条模型限额台账（见 `rate_limits()`）；
+        `model` 为空只冷却账号、不记台账（无法归因到具体模型）。
         """
         now = self._clock()
         if kind == upstream.KIND_MODEL_BLOCKED:
@@ -430,6 +502,9 @@ class AccountPool:
             state.cooldown_kind = kind
             state.cooldown_reason = (reason or kind)[:200]
             state.last_error = (reason or kind)[:200]
+            if kind == upstream.KIND_SOFT_RATE and model:
+                # 限额台账：只有「软限流 + 知道是哪个模型」才留痕，其余分类不进台账。
+                self._record_model_event(state, model, now, seconds)
             for key, (account, _) in list(self._sticky.items()):
                 if account == account_id:
                     self._sticky.pop(key, None)
@@ -446,6 +521,29 @@ class AccountPool:
             status or '-',
         )
         return seconds
+
+    def _record_model_event(
+        self, state: _AccountState, model: str, now: float, seconds: float
+    ) -> None:
+        """记一次「该账号该模型被软限流」：解冻时刻取最大、首次命中取最小、命中次数累加。
+
+        上一条已经过期（`reset_at <= now`，说明限额早已解除）时**视为新窗口**：
+        `firstSeenAt` 与 `hitCount` 重新开始。否则界面会拿到一个几天前的「首次受限」
+        和一个跨窗口累加的次数，两个数都失去意义。
+        """
+        reset_at = now + seconds
+        event = state.model_events.get(model)
+        if event is None or event.reset_at <= now:
+            state.model_events[model] = _ModelEvent(first_seen=now, reset_at=reset_at, hit_count=1)
+            return
+        event.first_seen = min(event.first_seen, now)
+        event.reset_at = max(event.reset_at, reset_at)
+        event.hit_count += 1
+
+
+def _to_epoch_ms(moment: float, now: float, wall_ms: int) -> int:
+    """池内刻度 → epoch 毫秒：按「距现在还有多少秒」平移到墙上时钟。"""
+    return wall_ms + int(round((moment - now) * 1000.0))
 
 
 def _skip_summary(skipped: Mapping[str, int]) -> str:

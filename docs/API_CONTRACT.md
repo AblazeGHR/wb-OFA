@@ -1,0 +1,222 @@
+# API 契约（v1）
+
+Base URL：`http://127.0.0.1:7870`
+
+- 所有接口返回 JSON（文件下载除外）。
+- 错误统一：`{"error":{"code":"...","message":"...","details":{}}}`，HTTP 状态码语义化（400/401/404/409/422/500/502/504）。
+- 设置 `OFA_ADMIN_TOKEN` 后，`/api/*` 与 `/v1/*` 需要 `Authorization: Bearer <token>`；未设置时仅接受 loopback。
+- 时间统一 ISO 8601 带时区；金额/积分用整数。
+
+## 1. 通用对象
+
+### Job
+
+```json
+{
+  "id": "job_01H...",
+  "type": "credits.refresh",
+  "status": "queued|running|done|error|cancelled",
+  "progress": 0,
+  "total": 0,
+  "message": "",
+  "result": {},
+  "error": null,
+  "createdAt": "2026-11-25T22:00:00+08:00",
+  "updatedAt": "2026-11-25T22:00:01+08:00"
+}
+```
+
+### Account（永不含 token）
+
+```json
+{
+  "id": "acc_01H...",
+  "variant": "cn|ai",
+  "nickname": "Ablaze",
+  "uidMasked": "u***1234",
+  "status": "active|expired|need_relogin|disabled",
+  "tokenExpiresAt": "2026-12-01T00:00:00+08:00",
+  "credits": {
+    "remaining": 1234,
+    "capacity": 2000,
+    "soonestExpireAt": "2026-12-03T00:00:00+08:00",
+    "updatedAt": "2026-11-25T21:59:00+08:00",
+    "stale": false,
+    "error": null
+  },
+  "lastCheckinAt": "2026-11-25T09:00:00+08:00",
+  "createdAt": "2026-11-20T10:00:00+08:00",
+  "updatedAt": "2026-11-25T21:59:00+08:00"
+}
+```
+
+`credits` 允许为 `null`（从未查询）。`stale=true` 表示超过 5 分钟未刷新；UI 必须显示时间而不是转圈。
+
+## 2. 账号与登录（M1）
+
+### GET /api/health
+
+```json
+{"ok": true, "version": "0.1.0", "uptimeSec": 123, "sidecar": "down|ready"}
+```
+
+### GET /api/accounts
+
+```json
+{"accounts": [Account], "snapshotAt": "..."}
+```
+
+只读快照，不触发任何外部请求，必须 < 100ms。
+
+### GET /api/accounts/{id}
+
+返回单个 Account；不存在 404 `account_not_found`。
+
+### DELETE /api/accounts/{id}
+
+删除账号与其加密凭据；正在执行的任务返回 409 `account_busy`。
+
+### POST /api/auth/login/start
+
+请求：
+
+```json
+{"variant": "cn"}
+```
+
+响应：
+
+```json
+{
+  "flowId": "flow_01H...",
+  "variant": "cn",
+  "qrImageDataUrl": "data:image/png;base64,...",
+  "expiresAt": "2026-11-25T22:05:00+08:00",
+  "pollIntervalMs": 1500
+}
+```
+
+同一 variant 同时只允许一个活跃 flow；重复 start 返回已有 flow（200）而不是新建。
+
+### GET /api/auth/login/{flowId}
+
+```json
+{
+  "flowId": "flow_01H...",
+  "status": "pending|scanned|confirmed|expired|error|cancelled",
+  "account": Account,
+  "error": null
+}
+```
+
+`account` 仅在 `confirmed` 时出现。完成后 flow 保留 10 分钟供查询。
+
+### POST /api/auth/login/{flowId}/cancel
+
+取消 flow；已 confirmed 的返回 409。
+
+### POST /api/accounts/{id}/credits/refresh
+
+返回 `202 {"jobId":"..."}`；任务类型 `credits.refresh`。同一账号已有进行中的刷新时返回现有 jobId（200）。
+
+### POST /api/accounts/credits/refresh
+
+刷新全部账号，返回 `202 {"jobId":"..."}`；任务 `total` 为账号数。
+
+### GET /api/jobs/{id}
+
+返回 Job；不存在 404。
+
+### GET /api/jobs?status=running&limit=20
+
+返回 `{"jobs":[Job]}`；默认最近 20 条。
+
+## 3. 切换与会话（M2，sidecar）
+
+### POST /api/switch
+
+```json
+{"target": "workbuddy|ide|cli|vscode|jetbrains|all", "accountId": "acc_...", "options": {"copySessions": false, "restart": true}}
+```
+
+返回 `202 {"jobId":"..."}`，类型 `switch.run`。同一时刻只允许一个切换任务，冲突 409 `switch_in_progress`。
+
+### GET /api/clients
+
+返回各客户端探测结果：
+
+```json
+{"clients":[{"target":"workbuddy","installed":true,"running":false,"accountId":"acc_...","version":"5.5.3"}]}
+```
+
+### 会话（M2）
+
+- `GET /api/sessions?accountId=&client=`
+- `POST /api/sessions/copy` `{"fromAccountId","toAccountId","client","sessionIds":[]}`
+- `GET /api/session-links`
+- `POST /api/session-links/sync`
+
+字段在 M2 开工前由该里程碑任务书补充。
+
+## 4. 网关（M3）
+
+- `POST /v1/chat/completions`
+- `POST /v1/responses`
+- `POST /v1/messages`
+- `POST /v1/messages/count_tokens`
+- `GET /v1/models`
+
+OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放”。错误体保持协议原生格式。
+
+管理侧：
+
+- `GET/POST/DELETE /api/keys`，`POST /api/keys/{id}/rotate`
+- `GET /api/logs?limit=&cursor=&keyId=&model=&status=`
+- `GET /api/stats/overview|daily|hourly|models|keys`
+- `GET /api/models`（上游模型目录 + 积分倍率）
+- `POST /api/playground/chat`（管理员测试台）
+- `GET/PUT /api/settings`
+
+## 5. CLI（与 REST 同能力）
+
+```
+ofa status
+ofa accounts list [--json]
+ofa accounts login --variant cn|ai [--no-open]
+ofa accounts remove <id>
+ofa accounts credits <id|all>
+ofa switch <target> <accountId> [--copy-sessions] [--no-restart]
+ofa clients
+ofa keys list|create|delete
+ofa gateway status
+ofa serve [--port 7870]
+```
+
+CLI 输出默认人类可读；`--json` 输出机器可读。退出码：0 成功、1 参数/操作错误、2 部分成功。
+
+## 6. sidecar 内部契约（127.0.0.1:7871）
+
+仅主服务调用，不对外暴露。
+
+- `GET /health` → `{"ok":true,"coreVersion":"..."}`
+- `GET /clients` → 客户端探测
+- `POST /switch` → `{"jobId"}`；请求体含 account payload（token 由主服务解密后传入，sidecar 不落盘）
+- `GET /jobs/{id}`
+- `POST /sessions/copy`、`GET /sessions`、`GET /session-links`（M2）
+
+sidecar 不持久化账号库；重启后无状态。
+
+## 7. 错误码表
+
+| code | 含义 |
+|---|---|
+| invalid_request | 参数缺失/非法 |
+| unauthorized | token 错误或缺失 |
+| account_not_found | 账号不存在 |
+| flow_not_found / flow_expired | 登录流程不存在/过期 |
+| account_busy | 账号有进行中的任务 |
+| switch_in_progress | 已有切换任务 |
+| upstream_timeout | 上游超时 |
+| upstream_error | 上游返回错误 |
+| sidecar_unavailable | sidecar 未运行/崩溃 |
+| not_supported | 平台或客户端不支持 |

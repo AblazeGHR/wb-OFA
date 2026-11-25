@@ -1,0 +1,81 @@
+"""统一错误体与异常处理：`{"error":{"code","message","details"}}`。"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from ..security.redact import scrub
+
+log = logging.getLogger(__name__)
+
+# HTTP 状态 → 默认错误码（契约错误码表）
+STATUS_CODES = {
+    400: 'invalid_request',
+    401: 'unauthorized',
+    403: 'unauthorized',
+    404: 'not_found',
+    405: 'invalid_request',
+    409: 'conflict',
+    422: 'invalid_request',
+    500: 'internal_error',
+    501: 'not_supported',
+    502: 'upstream_error',
+    504: 'upstream_timeout',
+}
+
+
+class ApiError(Exception):
+    """业务错误：直接映射成契约错误体。"""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+def error_body(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {'error': {'code': code, 'message': scrub(message), 'details': details or {}}}
+
+
+def error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content=error_body(code, message, details))
+
+
+def install_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:  # noqa: ANN202
+        return error_response(exc.status_code, exc.code, exc.message, exc.details)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:  # noqa: ANN202
+        details = {'errors': [{'loc': list(item.get('loc', ())), 'msg': scrub(item.get('msg', ''))} for item in exc.errors()]}
+        return error_response(422, 'invalid_request', '请求参数非法', details)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:  # noqa: ANN202
+        code = STATUS_CODES.get(exc.status_code, 'internal_error')
+        message = exc.detail if isinstance(exc.detail, str) else code
+        return error_response(exc.status_code, code, message)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:  # noqa: ANN202
+        log.exception('未处理异常：%s', type(exc).__name__)
+        return error_response(500, 'internal_error', f'内部错误：{type(exc).__name__}')

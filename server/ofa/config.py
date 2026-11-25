@@ -1,0 +1,101 @@
+"""配置与路径。
+
+唯一的配置入口：`Settings`。数据目录默认 `<repo>/data`，可用 `OFA_DATA_DIR` 覆盖；
+监听地址默认 `127.0.0.1:7870`；设置 `OFA_ADMIN_TOKEN` 后 `/api/*` 需要 Bearer。
+
+刻意不读 `~/.wb-switch`、workbuddy-manager 的 `data/`、`upstream/auths/`——
+账号库是本服务的唯一真源（见 docs/ARCHITECTURE.md §4）。
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from . import __version__
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+SERVER_ROOT = PACKAGE_ROOT.parent
+REPO_ROOT = SERVER_ROOT.parent
+
+DEFAULT_HOST = '127.0.0.1'
+DEFAULT_PORT = 7870
+
+# 扫码登录流程有效期（秒）。契约示例给出 5 分钟（22:00 → 22:05）。
+# 参考实现 workbuddy-manager 放宽到 900 秒以兼容「手机号 + 短信验证码」登录，
+# 那不在 M1 范围，这里按契约取 300，可用 OFA_LOGIN_FLOW_TTL 覆盖。
+DEFAULT_LOGIN_FLOW_TTL_SEC = 300
+# 流程结束后仍保留多久供查询（契约：完成后保留 10 分钟）。
+DEFAULT_LOGIN_FLOW_RETENTION_SEC = 600
+# 积分缓存 TTL（秒）与「过期」判定阈值（契约：超过 5 分钟未刷新即 stale）。
+DEFAULT_CREDITS_CACHE_TTL_SEC = 60
+DEFAULT_CREDITS_STALE_SEC = 300
+# 上游超时（契约性能预算：连接 3s / 读取 10s）。
+DEFAULT_HTTP_TIMEOUT_SEC = 10.0
+DEFAULT_HTTP_CONNECT_TIMEOUT_SEC = 3.0
+DEFAULT_POLL_INTERVAL_MS = 1500
+
+
+def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
+    raw = (env.get(key) or '').strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """运行期配置（不可变；测试用独立 data 目录构造）。"""
+
+    data_dir: Path
+    host: str = DEFAULT_HOST
+    port: int = DEFAULT_PORT
+    admin_token: str | None = None
+    version: str = __version__
+    login_flow_ttl_sec: int = DEFAULT_LOGIN_FLOW_TTL_SEC
+    login_flow_retention_sec: int = DEFAULT_LOGIN_FLOW_RETENTION_SEC
+    credits_cache_ttl_sec: int = DEFAULT_CREDITS_CACHE_TTL_SEC
+    credits_stale_sec: int = DEFAULT_CREDITS_STALE_SEC
+    http_timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
+    http_connect_timeout_sec: float = DEFAULT_HTTP_CONNECT_TIMEOUT_SEC
+    poll_interval_ms: int = DEFAULT_POLL_INTERVAL_MS
+    repo_root: Path = REPO_ROOT
+    migrations_dir: Path = PACKAGE_ROOT / 'migrations'
+
+    # ── 派生路径 ──────────────────────────────────────────
+    @property
+    def db_path(self) -> Path:
+        return Path(self.data_dir) / 'ofa.db'
+
+    @property
+    def web_dist(self) -> Path:
+        """前端构建产物目录；存在时由主服务静态托管。"""
+        return Path(self.repo_root) / 'web' / 'dist'
+
+    def ensure_dirs(self) -> None:
+        Path(self.data_dir).mkdir(parents=True, exist_ok=True)
+
+    # ── 构造 ──────────────────────────────────────────────
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        data_dir: str | Path | None = None,
+    ) -> 'Settings':
+        environ = os.environ if env is None else env
+        raw_dir = str(data_dir) if data_dir is not None else (environ.get('OFA_DATA_DIR') or '').strip()
+        resolved = Path(raw_dir).expanduser() if raw_dir else REPO_ROOT / 'data'
+        token = (environ.get('OFA_ADMIN_TOKEN') or '').strip() or None
+        return cls(
+            data_dir=resolved.resolve(),
+            host=(environ.get('OFA_HOST') or '').strip() or DEFAULT_HOST,
+            port=_env_int(environ, 'OFA_PORT', DEFAULT_PORT),
+            admin_token=token,
+            login_flow_ttl_sec=_env_int(environ, 'OFA_LOGIN_FLOW_TTL', DEFAULT_LOGIN_FLOW_TTL_SEC),
+            credits_cache_ttl_sec=_env_int(environ, 'OFA_CREDITS_TTL', DEFAULT_CREDITS_CACHE_TTL_SEC),
+        )

@@ -188,12 +188,10 @@ Base URL：`http://127.0.0.1:7870`
 
 ### 会话（M2）
 
-- `GET /api/sessions?accountId=&client=`
-- `POST /api/sessions/copy` `{"fromAccountId","toAccountId","client","sessionIds":[]}`
-- `GET /api/session-links`
-- `POST /api/session-links/sync`
-
-字段在 M2 开工前由该里程碑任务书补充。
+- `GET /api/sessions?client=workbuddy|ide|vscode&accountId=&roots=` → `{sessions:[{id,title,updatedAt,messageCount,bytes,workspace}], source, skipped?}`；uid/variant 由主服务从凭据与账号行补齐，`ide/vscode` 缺 uid 返回 422。
+- `GET /api/sessions/{client}/{sessionId}?accountId=` → 详情（标题、首条用户消息摘要、消息数）；不存在 404 `session_not_found`。
+- `POST /api/sessions/copy` → `202 {jobId}`，body `{client, fromAccountId, toAccountId, sessionIds:[], options:{restart}}`；job 结果含每会话 `{sourceId,newId,status,error?,workspace}` 与 `linkSuggestion {client,sourceAccountId,sourceSessionId,copies:[{accountId,sessionId,updatedAt}]}`。源会话不变，目标生成新 id，重复请求幂等返回 already。
+- 关联持久化与增量同步（`/api/session-links*`）在 M2 后段补充，当前 `linkSuggestion` 只随 job 返回。
 
 ## 4. 网关（M3）
 
@@ -209,8 +207,9 @@ OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放
 
 - `GET /api/keys?limit=50` → `{keys:[{id,name,prefix,variantLimit,expiresAt,maxIps,ipAllowlist,modelAllowlist,tokenQuota,tokensUsed,remainingQuota,disabled,ipCount,createdAt,lastUsedAt}], snapshotAt}`
 - `POST /api/keys` → `201 {key: KeyView, secret: "sk-ofa-..."}`（明文只此一次）
-- `GET /api/keys/{id}` / `DELETE /api/keys/{id}`
+- `GET /api/keys/{id}` / `PATCH /api/keys/{id}` / `DELETE /api/keys/{id}`；PATCH 可改 name、expiresAt、maxIps、ipAllowlist、modelAllowlist、tokenQuota、variantLimit、disabled，`null`/`[]` 清空，密钥材料字段一律 422
 - `POST /api/keys/{id}/rotate` → `{key: KeyView, secret}`（旧明文立即失效）
+- `GET /api/keys/{id}/usage?days=30` → `{key,days,from,to,totals,lifetime,daily:[...],ips:[...],topModels:[...]}`，不含 hash/明文/正文
 - `GET /api/logs?limit=50&cursor=&keyId=&model=&status=&protocol=` → `{logs:[{id,ts,keyId,keyName,keyPrefix,accountId,protocol,model,statusCode,firstTokenMs,totalMs,promptTokens,completionTokens,credit,cacheHit,clientIp,errorCode}], nextCursor}`；`status` 支持 `401` 或 `4xx` 区间
 - `GET /api/stats/overview` → `{today,last7Days,generatedAt}`，每窗口含 `requests,tokensIn,tokensOut,tokens,credits,logRequests,errors,errorRate,firstTokenMs{p50,p95,max,count}`
 - `GET /api/stats/daily?days=14` / `hourly?hours=24` → `{days|hours:[{day|hour,requests,tokensIn,tokensOut,tokens,credits}], from,to}`

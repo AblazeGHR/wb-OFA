@@ -19,6 +19,18 @@ OFA 的部分协议细节与实现思路来自下列项目，均按其许可证�
 - 使用方式：按语义重写为 `ofa/accounts/login.py`、`ofa/tencent/checkin.py`、
   `ofa/tencent/refresh.py`。
 
+### 二进制依赖：`sidecar/vendor/wb-switch-core`（MIT，整包 vendor）
+
+- 来源：`workbuddy-switch/crates/wb-switch-core`（crate `wb-switch-core` 0.1.57），
+  上游许可证文件一并复制为 `sidecar/vendor/wb-switch-core/LICENSE`（MIT，
+  `Copyright (c) 2026 wb-switch`）。
+- 用途：OFA sidecar（`sidecar/`）直接以 Rust path 依赖链接这个 crate，实现五端账号切换、
+  客户端探测、会话复制/关联、签到与 token 刷新；**未经改写**，保持上游源码原样。
+- 为什么进仓库：让本仓库自包含——`cargo build` 不再需要同级存在 `workbuddy-switch` 工作树，
+  构建可重复、可离线（依赖 crate 仍走 crates.io 缓存）。
+- 同步方式与「不要就地修改」的约定见 `sidecar/vendor/wb-switch-core/VENDOR.md`。
+- 许可证合规：MIT 允许再分发，前提是保留版权声明与许可全文；两者都在 vendor 目录内。
+
 ## workbuddy-manager 内的 upstream（workbuddy2api 衍生，MIT）
 
 - 来源：`upstream/internal/upstream/report.go`、`growth_reward.go`、`growth_bonus.go`、

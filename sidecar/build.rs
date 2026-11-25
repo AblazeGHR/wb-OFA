@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-const CORE_TOML_RELATIVE: &str = "../../workbuddy-switch/crates/wb-switch-core/Cargo.toml";
+/// 与 `Cargo.toml` 的 path 依赖保持一致：crate 已 vendor 进本仓库，
+/// 不再指向同级的 `workbuddy-switch` 工作树（见 `vendor/wb-switch-core/VENDOR.md`）。
+const CORE_TOML_RELATIVE: &str = "vendor/wb-switch-core/Cargo.toml";
 
 fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());

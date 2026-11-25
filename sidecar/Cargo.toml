@@ -16,7 +16,9 @@ name = "ofa-sidecar"
 path = "src/main.rs"
 
 [dependencies]
-wb-switch-core = { path = "../../workbuddy-switch/crates/wb-switch-core" }
+# 已 vendor 进本仓库（sidecar/vendor/wb-switch-core，MIT，见 NOTICE.md），
+# 不再依赖同级的 workbuddy-switch 工作树；同步方式见 vendor/wb-switch-core/VENDOR.md。
+wb-switch-core = { path = "vendor/wb-switch-core" }
 axum = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }

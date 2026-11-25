@@ -52,7 +52,15 @@ STATIC_MODELS: tuple[tuple[str, int | None, int | None], ...] = (
 )
 
 
-def _entry(model_id: str, source: str, *, name: str = '', context: int | None = None, max_output: int | None = None) -> dict[str, Any]:
+def _entry(
+    model_id: str,
+    source: str,
+    *,
+    name: str = '',
+    context: int | None = None,
+    max_output: int | None = None,
+    target: str = '',
+) -> dict[str, Any]:
     item: dict[str, Any] = {
         'id': model_id,
         'object': 'model',
@@ -66,6 +74,9 @@ def _entry(model_id: str, source: str, *, name: str = '', context: int | None = 
         item['context_window'] = int(context)
     if max_output:
         item['max_output_tokens'] = int(max_output)
+    if target:
+        # 别名条目：`target` 是它解析到的真实模型（客户端不需要猜）。
+        item['target'] = target
     return item
 
 
@@ -124,10 +135,34 @@ async def list_models(
         collected = static_models()
     if key.model_allowlist is not None:
         collected = [item for item in collected if item['id'] in key.model_allowlist]
+    collected = _append_aliases(collected, runtime.gateway.prefs.model_aliases(), key)
     return JSONResponse(
         {'object': 'list', 'data': collected, 'source': source},
         headers={'Cache-Control': 'no-store'},
     )
+
+
+def _append_aliases(
+    models: list[dict[str, Any]], aliases: dict[str, str], key: ApiKeyContext
+) -> list[dict[str, Any]]:
+    """把别名作为额外模型条目追加到列表末尾（`source="alias"` + `target`）。
+
+    - **真实模型优先**：别名与真实模型同 id 时不追加（客户端看到的是真模型）；
+    - 白名单：别名或它的真实模型任一被允许就展示（与请求侧放行口径一致）。
+    """
+    if not aliases:
+        return models
+    existing = {str(item.get('id') or '') for item in models}
+    out = list(models)
+    for alias in sorted(aliases):
+        target = aliases[alias]
+        if not alias or alias in existing:
+            continue
+        if key.model_allowlist is not None and alias not in key.model_allowlist and target not in key.model_allowlist:
+            continue
+        out.append(_entry(alias, 'alias', target=target))
+        existing.add(alias)
+    return out
 
 
 async def _probe_variant(runtime: Runtime, variant: str) -> list[dict[str, Any]]:

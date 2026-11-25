@@ -36,7 +36,11 @@ class RequestLogEntry:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cache_hit: int = 0
-    credit: int = 0
+    #: 上游给出的单请求真实扣费；0 表示「没拿到」（`creditSource=unknown`）。
+    credit: float = 0.0
+    #: `credit` 的来源：`usage` = 上游明示；`unknown` = 上游没给（不估算、不冒充 0 扣费）。
+    #: 不落库（schema 无此列），但随记账结果一起给日志/测试用。
+    credit_source: str = 'unknown'
     client_ip: str = ''
     error_code: str = ''
 
@@ -69,7 +73,7 @@ class RequestLogStore:
                         _opt_int(entry.total_ms),
                         int(entry.prompt_tokens),
                         int(entry.completion_tokens),
-                        int(entry.credit),
+                        float(entry.credit),
                         int(entry.cache_hit),
                         entry.client_ip or '',
                         entry.error_code or '',
@@ -104,9 +108,29 @@ class RequestLogStore:
                 entry.model or '',
                 int(entry.prompt_tokens),
                 int(entry.completion_tokens),
-                int(entry.credit),
+                float(entry.credit),
             ),
         )
+
+    # ── 保留期清理 ────────────────────────────────────────
+    def purge_before(self, *, ts: str, day: str, hour: str) -> dict[str, int]:
+        """删除早于给定边界的明细与聚合，返回各表删除行数。
+
+        时间口径：`request_logs.ts` 是本地时区 ISO 字符串，直接比到秒（截掉偏移）；
+        `usage_daily.day` / `usage_hourly.hour` 是本地墙钟前缀，按字符串比较。
+        边界采用**严格小于**：正好落在边界上的数据保留。
+        """
+        deleted: dict[str, int] = {}
+        with self.db.write() as conn:
+            cursor = conn.execute(
+                'DELETE FROM request_logs WHERE substr(ts, 1, 19) < ?', (ts,)
+            )
+            deleted['request_logs'] = int(cursor.rowcount or 0)
+            cursor = conn.execute('DELETE FROM usage_daily WHERE day < ?', (day,))
+            deleted['usage_daily'] = int(cursor.rowcount or 0)
+            cursor = conn.execute('DELETE FROM usage_hourly WHERE hour < ?', (hour,))
+            deleted['usage_hourly'] = int(cursor.rowcount or 0)
+        return deleted
 
     # ── 读（供后续统计片与排障直接复用）─────────────────
     def recent(self, limit: int = 20) -> list[dict[str, object]]:

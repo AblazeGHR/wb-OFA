@@ -19,6 +19,7 @@ from .api import jobs as jobs_api
 from .api.deps import require_admin
 from .api.errors import install_exception_handlers
 from .config import Settings
+from .gateway import admin as gateway_admin
 from .gateway import router as gateway_router
 from .runtime import Runtime
 from .security import install_log_redaction
@@ -36,6 +37,9 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
         active = runtime or Runtime.create(resolved)
         app.state.runtime = active
         install_log_redaction()
+        if owns_runtime:
+            # 日志保留：启动先清一次，之后每天 03:00 再清（失败不阻断服务）。
+            active.gateway.start_background()
         log.info('OFA 启动：data=%s', resolved.data_dir)
         try:
             yield
@@ -52,6 +56,7 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(accounts_api.router, prefix='/api', dependencies=guarded)
     app.include_router(auth_api.router, prefix='/api', dependencies=guarded)
     app.include_router(jobs_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(gateway_admin.router, prefix='/api', dependencies=guarded)
 
     # `/v1/*` 用网关密钥鉴权（每个端点自己依赖 `require_api_key`），
     # 与管理端 `OFA_ADMIN_TOKEN` 是两套凭据（docs/ARCHITECTURE.md §6）。

@@ -192,34 +192,35 @@ def _error_event(message: str, code: str = 'upstream_error') -> bytes:
     return f'data: {json.dumps(payload, ensure_ascii=False)}\n\n'.encode('utf-8')
 
 
-def _merge_usage(usage: dict[str, Any], chunk: bytes, decoder: SSEDecoder) -> dict[str, Any]:
-    """只在含 `usage` 的块上尝试解析（`include_usage` 的末帧），不缓存响应体。"""
-    if b'"usage"' not in chunk:
-        return usage
+def _scan_chunk(relay: ChatRelay, chunk: bytes, decoder: SSEDecoder) -> None:
+    """只解析可能带 usage/credit 的**帧**（末帧），不缓存响应体。
+
+    判据必须落在解码后的帧上、而不是原始 chunk 上：一帧可能被 TCP 切成两块，
+    按 chunk 判会把「前半块含 credit、后半块才是完整帧」这种情形漏掉
+    （解码器里留着半帧，后续块不含关键字就再也不会被解析）。
+    """
     for payload in decoder.feed(chunk):
         if payload == '[DONE]':
+            continue
+        if 'credit' not in payload and '"usage"' not in payload:
             continue
         try:
             frame = json.loads(payload)
         except ValueError:
             continue
-        found = frame.get('usage') if isinstance(frame, dict) else None
-        if isinstance(found, dict) and found:
-            usage = found
-    return usage
+        if isinstance(frame, dict):
+            relay.capture_frame(frame)
 
 
 def streaming_response(relay: ChatRelay) -> StreamingResponse:
     """chat 协议的原始字节透传响应。"""
 
     async def generate() -> AsyncIterator[bytes]:
-        usage: dict[str, Any] = {}
         usage_decoder = SSEDecoder()
         ok = True
         try:
             async for chunk in relay.iter_bytes():
-                usage = _merge_usage(usage, chunk, usage_decoder)
-                relay.set_usage(usage)
+                _scan_chunk(relay, chunk, usage_decoder)
                 yield chunk
         except Exception as exc:  # noqa: BLE001 - 已经回了 200，只能以 SSE 错误帧收尾
             ok = False
@@ -242,7 +243,7 @@ def streaming_response(relay: ChatRelay) -> StreamingResponse:
             await relay.finish(ok=ok, status_code=200 if ok else 502, error_code='' if ok else 'stream_aborted')
 
     return StreamingResponse(
-        generate(), status_code=200, media_type=STREAM_MEDIA_TYPE, headers=sse_headers()
+        generate(), status_code=200, media_type=STREAM_MEDIA_TYPE, headers=relay.stream_headers()
     )
 
 
@@ -254,8 +255,10 @@ async def chat_completions(
     key: ApiKeyContext = Depends(require_api_key),
 ) -> Any:
     payload = await read_json_body(request)
-    model, stream_requested = validate_chat_payload(payload)
-    runtime.gateway.keys.check_model(key, model)
+    requested, stream_requested = validate_chat_payload(payload)
+    # 别名只影响出站模型名：日志记真实模型，别名走响应头（X-OFA-Model-Alias）。
+    model, model_alias = runtime.gateway.prefs.resolve(requested)
+    runtime.gateway.keys.check_model_names(key, requested, model)
     variant = runtime.gateway.keys.check_variant(key)
 
     relay = ChatRelay(
@@ -263,11 +266,17 @@ async def chat_completions(
         key,
         protocol=PROTOCOL_CHAT,
         model=model,
+        model_alias=model_alias,
         client_ip=client_ip(request),
         stream_requested=stream_requested,
     )
     try:
-        await relay.open(payload, variant=variant, session_key=explicit_session_hint(request, payload))
+        # 出站必须用真实模型：别名只影响客户端看到的请求名。
+        await relay.open(
+            {**payload, 'model': model},
+            variant=variant,
+            session_key=explicit_session_hint(request, payload),
+        )
     except errors.GatewayError as exc:
         await relay.finish(ok=False, status_code=exc.status_code, error_code=exc.code or 'error')
         raise
@@ -281,6 +290,6 @@ async def chat_completions(
         await relay.finish(ok=False, status_code=exc.status_code, error_code=exc.code or 'error')
         raise
     await relay.finish(ok=True, status_code=200)
-    return JSONResponse(accumulator.build(), headers={'Cache-Control': 'no-store'})
+    return JSONResponse(accumulator.build(), headers=relay.response_headers())
 
 

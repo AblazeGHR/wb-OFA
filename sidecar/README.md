@@ -20,6 +20,7 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 | GET | `/sessions` | 会话枚举（`client=workbuddy\|ide`） |
 | POST | `/sessions/copy` | `202 {"jobId"}`（`type=session.copy`）；与切号共用一把闸门 |
 | GET | `/sessions/{client}/{id}` | 会话详情（标题 / 首条用户消息摘要 / 消息数） |
+| POST | `/sessions/sync` | 关联同步原语（同步返回判定结果；与切号共用闸门） |
 
 错误统一为 `{"error":{"code","message","details"}}`（错误码见契约 §7；本服务额外使用
 `client_running`、`client_not_installed`、`client_state_error`、`process_error`、`io_error`）。
@@ -105,7 +106,7 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
   （候选目录来自 `%LOCALAPPDATA%` / `%PROGRAMFILES%` 等环境变量），`versionSource: "package.json"`；
 - CodeBuddy CLI：本地没有便宜的版本清单，`version: null`、`versionSource: "unknown"`（不猜）。
 
-## 2.5 会话（第一片：WorkBuddy + CodeBuddy IDE）
+## 2.5 会话（WorkBuddy / CodeBuddy IDE / VS Code 插件）与关联同步
 
 ### 存储格式结论（调研自 `wb-switch-core`，只读）
 
@@ -118,10 +119,11 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
    工作区目录名由客户端按 `cwd` 推导，复制时沿用源目录名。
 3. 云端映射 `edge-sync-mapping-v{N}.db`：**本服务不写**（预写会让客户端判定「已迁移」而跳过上传）。
 
-**CodeBuddy IDE**（数据根 = `%LOCALAPPDATA%\CodeBuddyExtension\Data`，国内版/国际版共用）：
+**CodeBuddy IDE 与 VS Code CodeBuddy 插件**（同一数据根 `%LOCALAPPDATA%\CodeBuddyExtension\Data`，
+两者**同构**，只差客户端段目录名：IDE = `CodeBuddyIDE`，插件 = `VSCode`；IDE 的国内版/国际版共用一棵树）：
 
 ```text
-<数据根>/<uid>/CodeBuddyIDE/<uid>/history/<工作区 hash(md5 32hex)>/
+<数据根>/<uid>/<CodeBuddyIDE|VSCode>/<uid>/history/<工作区目录名>/
     index.json                    # {"conversations":[{id,name,type,createdAt,lastMessageAt}],"current":id}
     <会话 id(32hex)>/
         index.json                # {"messages":[{id,type,role,isComplete}],"requests":[...]}
@@ -141,6 +143,11 @@ POST /sessions/copy
      -> 202 {jobId}                     # 任务 type=session.copy
 GET  /sessions/{client}/{id}?accountId=&uid=&variant=&roots=
      -> {id,title,updatedAt,messageCount,bytes,workspace,firstUserMessage,source}
+POST /sessions/sync
+     {client, link:{sourceAccountId,sourceSessionId,copies:[{accountId,sessionId,updatedAt,baselineHash?}]},
+      targetAccountId, options:{overwrite:boolean},
+      sourceAccount:{uid,variant}, targetAccount:{uid,variant}, roots?:[...]}
+     -> 200 {status,appended,overwritten,conflict?,newUpdatedAt,newBaselineHash,...}
 ```
 
 要点：
@@ -166,6 +173,35 @@ GET  /sessions/{client}/{id}?accountId=&uid=&variant=&roots=
 - **源会话不动**：复制只读源行/源正文；目标正文用「临时文件 + rename」提交，失败先删新文件、
   再删新行、并按内存里的旧内容还原目标索引，不留半个会话。
 - **不写 `~/.wb-switch`**：不做关联表 / 基线 / 操作日志 / 磁盘备份；还原点只在内存里。
+
+### 关联同步语义（`POST /sessions/sync`）
+
+「消息序列」按客户端取：WorkBuddy 是 JSONL 每条非空行；IDE / VS Code 是会话 `index.json`
+的 `messages[]`（每条按消息文件内容取摘要）。逐条摘要用 **SHA-256**（跨进程/跨版本稳定），
+会话自身 id 在摘要前换成 `<session>`/`<conv>` 占位符，因此「副本换了 id」不会被误判成内容不同。
+
+| 关系 | `overwrite=false` | `overwrite=true` |
+|---|---|---|
+| 两边完全一致 | `noop` | `noop` |
+| 目标是源的**严格前缀** | `appended`（只追加缺失尾部，零覆盖） | `appended` |
+| 源是目标的严格前缀（目标已包含源） | `noop` + `targetAhead: true` | `noop`（不删目标内容） |
+| 基线 == 源摘要（只有目标新增） | `noop` + `targetAhead: true` | `noop` |
+| 基线 == 目标摘要（源被改写/回滚） | `conflict` | `overwritten` |
+| 其余分歧（双方都改 / 重排 / 重写） | `conflict` + `{index,sourceCount,targetCount}` | `overwritten` |
+
+- **baselineHash 缺失时保守**：只认「纯前缀」两条路径，其余一律 `conflict`；
+  缺失会让 `baselineMissing=true`，但**不会**让写入变激进。
+- `baselineHash` 只额外提供一道闸：能识别「目标自上次同步后被动过」（`baselineStale=true`），
+  陈旧基线下仍按内容关系判定，前缀关系照旧安全追加。
+- 返回：`{status, appended, overwritten, conflict?, newUpdatedAt, newBaselineHash,
+  targetAhead, baselineStale, baselineMissing, sourceMessageCount, targetMessageCount,
+  client, sourceAccountId, targetAccountId, sourceSessionId, targetSessionId}`；
+  `newBaselineHash` = **同步后副本自身内容**的摘要（冲突未写入时即当前副本摘要），由主服务落库。
+- 目标与源相同（同账号或同会话）→ `noop`（带 `reason`），不读不写。
+- 写入：追加是「消息文件/正文行 + 索引条目」逐条补，最后一次性用临时文件 + rename 提交；
+  覆盖是「先建 `.tmp-<id>` 目录/临时正文 → 旧目录改名为 `.bak-` → 提交 → 删备份」，
+  失败按备份还原；源会话只读；与切号共用闸门（409 `session_sync_in_progress`）。
+- 不持久化 link（主服务落库），不写 `~/.wb-switch`。
 
 ## 3. 构建与运行
 
@@ -264,6 +300,10 @@ CARGO_HOME=E:/rust/cargo cargo test
   （UUID / 32hex）、归属改写（`user_id`）、正文 `sessionId` 替换、源会话逐字节不变、
   跨档双根复制、幂等 `already`、部分失败聚合、失败不留产物、HTTP 三条路由与并发 409
   （`session_copy_in_progress`）、结果无 token 字段。
+- `tests/sync.rs`：VS Code 插件会话（枚举/详情/复制/幂等/与 IDE 的 id 隔离）+ 关联同步
+  四态（`noop` / `appended` / `conflict` / `overwritten`）对 WorkBuddy 与 history 树各测一遍，
+  外加 `targetAhead`、基线命中/陈旧、基线缺失的保守行为、覆盖时的 id 重映射、
+  非法请求不占闸门、HTTP 层的 200 与 409（`session_sync_in_progress`）。
 - `tests/switch_clients.rs`：ide / vscode / jetbrains / all 的沙箱测试：
   - 数据目录一律用 `Deps { data_dir / config_root }` 覆盖到临时目录；
   - 进程一律注入 `FakeControl`（真实关闭/启动一次都不会发生）；
@@ -285,13 +325,17 @@ CARGO_HOME=E:/rust/cargo cargo test
 4. **Electron 三端版本探测**：依赖候选安装根里的 `package.json`；装在非标准目录时
    `version` 为 `null`（不影响切号）。
 5. **`all` 的顺序依赖**：五端串行，最坏情况耗时叠加；不做跨端回滚、不做并发。
-6. **会话（第一片边界）**：
-   - **VS Code 插件会话**未实现（`client=vscode` 会 400）；关联同步/分歧处理不在本片。
-   - IDE 会话要求主服务显式提供 `uid`（本片不解密 IDE 登录 secret 取 uid）。
+6. **会话边界**：
+   - **主服务 link 表与 `/api/session-links*` 接口、前端页面**不在本片（下一片）；sidecar 只回
+     `linkSuggestion` / `newBaselineHash`，不持久化。
+   - IDE / VS Code 会话要求主服务显式提供 `uid`（本片不解密客户端登录 secret 取 uid）。
    - WorkBuddy 不写 `edge-sync-mapping`（与上游一致：交给客户端自己迁移）；不做会话内容级
      去重（只按「源会话 + 目标账号」判定是否已复制）。
    - 复制不做跨工作区的合并去重：目标工作区索引按「追加条目」合并，`current` 缺失/悬空时
      指向本次副本。
+   - 同步只做「整段消息序列的前缀追加 / 整段覆盖」：不做逐条三方合并（真三方合并需要
+     基线快照，主服务目前只存摘要）、不做冲突行级 diff、不做多副本扇出（一次一个目标）。
+   - 同步不校验 `link.copies[].updatedAt`（只作展示字段），也不校验 link 的档位一致性。
 
 ## 8. 目录
 
@@ -307,7 +351,7 @@ sidecar/
 │   ├── error.rs     # 统一错误体
 │   ├── logging.rs   # 强制脱敏日志
 │   ├── probe.rs     # 五端探测（runningKnown / supported / version）
-│   ├── sessions/    # 会话枚举 / 详情 / 复制（workbuddy.rs + ide.rs）
+│   ├── sessions/    # 枚举 / 详情 / 复制 / 同步（workbuddy.rs + history.rs + sync.rs）
 │   ├── win.rs       # Windows 进程与窗口最小系统调用面（非 Windows 空实现）
 │   └── switch/
 │       ├── mod.rs       # 分派 + 平台闸门 + 既有 secret 读取口径
@@ -323,7 +367,8 @@ sidecar/
 │   ├── http_api.rs
 │   ├── switch_core.rs
 │   ├── switch_clients.rs
-│   └── sessions.rs
+│   ├── sessions.rs
+│   └── sync.rs
 ├── run.ps1 / run.sh
 └── README.md
 ```
@@ -339,7 +384,8 @@ sidecar/
 | CodeBuddy IDE / VS Code 会话 JSON 格式 | 直接调用 `codebuddy_cn_ide::build_session_json`、`codebuddy_ide::build_session_json`、`vscode_ext::build_ext_session_json` |
 | VS Code 关闭/重开（含窗口快照） | 直接调用 `vscode_ext::close_vscode_for_switch` / `relaunch_closed_editor` |
 | CLI 会话存活判定 | `codebuddy_cli::has_live_session` |
-| IDE 会话枚举 | 直接调用 `vscode_session::list_sessions_in_store(CODEBUDDY_IDE_STORE, ..)` |
+| IDE / VS Code 会话枚举 | 直接调用 `vscode_session::list_sessions_in_store(<store>, ..)`（`CODEBUDDY_IDE_STORE` / `VSCODE_STORE`） |
+| 同步判定口径 | 对照 `session_link::{decide_sync, is_ordered_prefix, is_strict_ordered_extension}` 的判定顺序；`vscode_session_sync::plan_sync_item` 的 fast-forward/overwrite 语义 |
 | 会话路径约定 | `vscode_session::history_root_in`、`session::current_user_uid_at` |
 
 因上游把相关实现设为私有、或其入口依赖账号库，以下部分**在本 crate 内按同一格式重写**
@@ -353,8 +399,11 @@ sidecar/
 - WorkBuddy 的进程控制沿用 core，仅补「内存还原点」这一步；
 - WorkBuddy 会话的 SQL 列降级口径对照 `session::list_sessions_for_user_at`，
   正文替换口径对照 `write_copy_body`（`text.replace(cid, new_cid)`）；
-- IDE 会话复制的落盘格式（工作区索引合并、`conversation_entry`、引用改写）对照
+- IDE / VS Code 会话复制的落盘格式（工作区索引合并、`conversation_entry`、引用改写）对照
   `vscode_session::{merge_workspace_index, conversation_entry, rewrite_conversation_id_references}`，
-  本 crate 内重写以支持「副本一律取新 id」且把备份放在内存里。
+  本 crate 内重写以支持「副本一律取新 id」且把备份放在内存里；
+- 同步的摘要/前缀/覆盖语义对照 `session_link`（逐条摘要 + 有序前缀）与
+  `vscode_session_sync`（fast-forward / overwrite），但本 crate 用 SHA-256 便于把摘要
+  作为 `baselineHash` 交给主服务持久化。
 
 仓库根 `NOTICE.md` 的统一归属记录仍待 M4 补充；本目录只声明依赖关系与来源。

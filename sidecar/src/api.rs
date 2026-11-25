@@ -6,6 +6,7 @@
 //! - `POST /switch`（202 + `jobId`；冲突 409）
 //! - `GET /jobs/{id}`
 //! - `GET /sessions`、`POST /sessions/copy`、`GET /sessions/{client}/{id}`（会话第一片）
+//! - `POST /sessions/sync`（关联同步原语，同步返回判定结果）
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use crate::jobs::{Job, JobRuntime};
 use crate::logging;
 use crate::model::{SwitchInput, SwitchRequest};
 use crate::probe::{ClientsProbe, DefaultProbe};
+use crate::sessions::sync::{self as session_sync, LinkCopy, SessionLink, SyncRequest};
 use crate::sessions::{self, AccountRef, Client as SessionClient, CopyRequest, CopyRunner};
 use crate::switch::CoreRunner;
 use crate::CORE_VERSION;
@@ -76,6 +78,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions", get(list_sessions))
         .route("/sessions/copy", post(copy_sessions))
         .route("/sessions/:client/:session_id", get(session_detail))
+        .route("/sessions/sync", post(sync_sessions))
         .fallback(not_found)
         .with_state(state)
 }
@@ -269,6 +272,90 @@ async fn copy_sessions(
         job.target, job.id
     ));
     Ok((StatusCode::ACCEPTED, Json(json!({ "jobId": job.id }))).into_response())
+}
+
+/// `POST /sessions/sync` 的请求体。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncBody {
+    client: String,
+    link: LinkBody,
+    target_account_id: String,
+    #[serde(default)]
+    options: SyncOptionsBody,
+    #[serde(default)]
+    source_account: Option<AccountRefBody>,
+    #[serde(default)]
+    target_account: Option<AccountRefBody>,
+    #[serde(default)]
+    roots: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkBody {
+    source_account_id: String,
+    source_session_id: String,
+    #[serde(default)]
+    copies: Vec<LinkCopy>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncOptionsBody {
+    #[serde(default)]
+    overwrite: Option<bool>,
+}
+
+async fn sync_sessions(
+    State(state): State<AppState>,
+    payload: Result<Json<SyncBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(body) = payload.map_err(|rejection| {
+        ApiError::invalid_request(format!("请求体解析失败：{}", rejection.body_text()))
+    })?;
+    let client = parse_client(Some(&body.client))?;
+    let source_account = body.source_account.unwrap_or_default();
+    let target_account = body.target_account.unwrap_or_default();
+    let source_account_id = body.link.source_account_id.clone();
+    let target_account_id = body.target_account_id.clone();
+    let request = SyncRequest {
+        client,
+        link: SessionLink {
+            source_account_id: source_account_id.clone(),
+            source_session_id: body.link.source_session_id,
+            copies: body.link.copies,
+        },
+        target_account_id: target_account_id.clone(),
+        overwrite: body.options.overwrite.unwrap_or(false),
+        source: AccountRef {
+            id: source_account_id,
+            uid: source_account.uid,
+            variant: source_account.variant,
+        },
+        target: AccountRef {
+            id: target_account_id,
+            uid: target_account.uid,
+            variant: target_account.variant,
+        },
+        roots: body
+            .roots
+            .iter()
+            .map(|root| std::path::PathBuf::from(root.trim()))
+            .filter(|root| !root.as_os_str().is_empty())
+            .collect(),
+    };
+    // 先校验参数（400），再抢闸门（409）：参数错的请求不该抢到锁、也不该冒充并发冲突。
+    request.validate().map_err(run_error_to_api)?;
+    let _lock = state
+        .runtime
+        .try_client_lock(code::SYNC_IN_PROGRESS)?;
+
+    let payload = tokio::task::spawn_blocking(move || session_sync::sync(&request))
+        .await
+        .map_err(|error| ApiError::internal(format!("会话同步异常终止：{error}")))?
+        .map_err(run_error_to_api)?;
+    Ok(Json(payload))
 }
 
 fn parse_client(raw: Option<&str>) -> Result<SessionClient, ApiError> {

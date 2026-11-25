@@ -189,6 +189,18 @@ impl SwitchGuard {
     }
 }
 
+/// 同步接口持有的闸门句柄（离开作用域即释放）。
+pub struct ClientOpLock {
+    guard: Arc<SwitchGuard>,
+    lock_id: String,
+}
+
+impl Drop for ClientOpLock {
+    fn drop(&mut self) {
+        self.guard.release(&self.lock_id);
+    }
+}
+
 /// 闸门的 RAII 释放器：任务正常结束、提前返回或 panic 都会释放。
 struct GuardRelease {
     guard: Arc<SwitchGuard>,
@@ -264,6 +276,20 @@ impl JobRuntime {
         });
 
         Ok(job)
+    }
+
+    /// 借出「客户端变更」闸门给同步这类同步接口使用（RAII 释放）。
+    ///
+    /// 冲突码由调用方指定（切号 / 复制 / 同步各有自己的码），HTTP 状态统一 409。
+    pub fn try_client_lock(&self, code: &'static str) -> Result<ClientOpLock, ApiError> {
+        let lock_id = format!("lock_{}", uuid::Uuid::new_v4().simple());
+        if !self.guard.try_acquire(&lock_id) {
+            return Err(ApiError::client_busy(code, self.guard.current()));
+        }
+        Ok(ClientOpLock {
+            guard: self.guard.clone(),
+            lock_id,
+        })
     }
 
     /// 创建并启动一个会话复制任务；与切号共用闸门，冲突 409 `session_copy_in_progress`。

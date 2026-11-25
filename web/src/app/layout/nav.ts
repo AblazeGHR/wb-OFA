@@ -2,7 +2,7 @@ import type { ComponentType, SVGProps } from 'react'
 import {
   IconAccounts,
   IconChat,
-  IconGateway,
+  IconKey,
   IconLogs,
   IconMonitor,
   IconSettings,
@@ -47,24 +47,21 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/gateway',
-    label: '网关',
-    icon: IconGateway,
-    summary: 'OpenAI / Anthropic 兼容网关、账号池与密钥分发',
-    milestone: 'M3',
+    label: '密钥',
+    icon: IconKey,
+    summary: '网关 API 密钥、配额与白名单',
   },
   {
     to: '/logs',
     label: '日志',
     icon: IconLogs,
     summary: '请求日志检索与错误追踪',
-    milestone: 'M3',
   },
   {
     to: '/stats',
     label: '统计',
     icon: IconStats,
     summary: '用量、Token 与积分统计看板',
-    milestone: 'M3',
   },
   {
     to: '/settings',

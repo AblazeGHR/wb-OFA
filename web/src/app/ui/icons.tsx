@@ -189,6 +189,15 @@ export function IconTasks(props: IconProps) {
   )
 }
 
+export function IconKey(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="8" cy="12" r="4" />
+      <path d="M12 12h9M17 12v3M20 12v2" />
+    </Svg>
+  )
+}
+
 export function IconMonitor(props: IconProps) {
   return (
     <Svg {...props}>

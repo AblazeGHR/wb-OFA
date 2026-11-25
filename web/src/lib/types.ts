@@ -282,3 +282,227 @@ export interface SessionLinkSuggestion {
   sourceSessionId?: string
   copies: Array<{ accountId: string; sessionId: string; updatedAt?: string }>
 }
+
+/* ── 网关管理面（契约 §4）──────────────────────────────── */
+
+/** API 密钥视图：永不含 hash / 明文。 */
+export interface KeyView {
+  id: string
+  name: string
+  prefix: string
+  variantLimit: Variant | null
+  expiresAt: string | null
+  maxIps: number | null
+  ipAllowlist: string[]
+  modelAllowlist: string[]
+  tokenQuota: number | null
+  tokensUsed: number
+  remainingQuota: number | null
+  disabled: boolean
+  ipCount: number
+  createdAt: string
+  lastUsedAt: string | null
+}
+
+export interface KeysResponse {
+  keys: KeyView[]
+  snapshotAt: string
+}
+
+/** 明文只出现一次：创建与轮换的响应。 */
+export interface KeySecretResponse {
+  key: KeyView
+  secret: string
+}
+
+export interface KeyCreateRequest {
+  name: string
+  variantLimit?: Variant | null
+  expiresAt?: string | null
+  maxIps?: number | null
+  ipAllowlist?: string[]
+  modelAllowlist?: string[]
+  tokenQuota?: number | null
+}
+
+export type KeyUpdateRequest = Partial<
+  Pick<
+    KeyView,
+    | 'name'
+    | 'variantLimit'
+    | 'expiresAt'
+    | 'maxIps'
+    | 'ipAllowlist'
+    | 'modelAllowlist'
+    | 'tokenQuota'
+    | 'disabled'
+  >
+>
+
+export interface UsageTotals {
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+}
+
+export interface UsageDailyPoint extends UsageTotals {
+  day: string
+}
+
+export interface UsageModelStat extends UsageTotals {
+  model: string
+  share: number
+}
+
+export interface UsageIp {
+  ip: string
+  firstSeen: string | null
+  lastSeen: string | null
+}
+
+/** GET /api/keys/{id}/usage */
+export interface KeyUsageResponse {
+  key: KeyView
+  days: number
+  from: string
+  to: string
+  totals: UsageTotals
+  lifetime: UsageTotals
+  daily: UsageDailyPoint[]
+  ips: UsageIp[]
+  topModels: UsageModelStat[]
+}
+
+export interface LatencyStats {
+  count: number
+  p50: number | null
+  p95: number | null
+  max: number | null
+}
+
+export interface StatsWindow {
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+  logRequests: number
+  errors: number
+  errorRate: number
+  firstTokenMs: LatencyStats
+}
+
+export interface StatsOverviewResponse {
+  today: StatsWindow
+  last7Days: StatsWindow
+  generatedAt: string
+}
+
+export interface StatsDailyPoint {
+  day: string
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+}
+
+export interface StatsDailyResponse {
+  days: StatsDailyPoint[]
+  from: string
+  to: string
+}
+
+export interface StatsHourlyPoint {
+  hour: string
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+}
+
+export interface StatsHourlyResponse {
+  hours: StatsHourlyPoint[]
+  from: string
+  to: string
+}
+
+export interface ModelStatRow {
+  model: string
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+  share: number
+}
+
+export interface StatsModelsResponse {
+  models: ModelStatRow[]
+  generatedAt: string
+}
+
+export interface KeyStatRow {
+  keyId: string | null
+  name: string | null
+  prefix: string | null
+  requests: number
+  tokensIn: number
+  tokensOut: number
+  tokens: number
+  credits: number
+  tokenQuota: number | null
+  tokensUsed: number
+  remainingQuota: number | null
+}
+
+export interface StatsKeysResponse {
+  keys: KeyStatRow[]
+  generatedAt: string
+}
+
+export type GatewayProtocol = 'chat' | 'responses' | 'messages'
+
+/** 请求日志：只有元数据，永不含正文/凭据。 */
+export interface RequestLogEntry {
+  id: number
+  ts: string
+  keyId: string | null
+  keyName: string | null
+  keyPrefix: string | null
+  accountId: string | null
+  protocol: GatewayProtocol | string
+  model: string
+  statusCode: number | null
+  firstTokenMs: number | null
+  totalMs: number | null
+  promptTokens: number | null
+  completionTokens: number | null
+  credit: number | null
+  cacheHit: boolean | null
+  clientIp: string | null
+  errorCode: string | null
+}
+
+/** GET /api/logs（keyset 分页：nextCursor 为上一页最后一条 id）。 */
+export interface LogsResponse {
+  logs: RequestLogEntry[]
+  nextCursor: string | null
+}
+
+export interface GatewaySettings {
+  modelAliases: Record<string, string>
+  logRetentionDays: number
+  limits?: {
+    maxAliases: number
+    logRetentionDays: { min: number; max: number }
+  }
+}
+
+export type GatewaySettingsPatch = {
+  modelAliases?: Record<string, string>
+  logRetentionDays?: number
+}

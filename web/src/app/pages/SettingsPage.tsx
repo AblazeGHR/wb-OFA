@@ -29,6 +29,7 @@ import {
 } from '../../features/settings/draft'
 import { useSaveSettings, useSettings } from '../../features/settings/queries'
 import { ThemePicker } from '../../features/settings/ThemePicker'
+import { GatewaySettingsSection } from '../../features/gateway/GatewaySettingsSection'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 
 const INPUT_CLASSES =
@@ -416,6 +417,8 @@ export default function SettingsPage() {
               {STALE_MAX_SEC} 秒（与后端校验范围一致）；阈值通常不小于缓存有效期。
             </p>
           </section>
+
+          <GatewaySettingsSection />
 
           {problems.length > 0 ? (
             <div

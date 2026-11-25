@@ -165,6 +165,11 @@ describe('状态与任务文案', () => {
     expect(formatJobDone({ ...job, total: 0, progress: 0 }, '签到完成')).toBe(
       '签到完成（没有需要处理的账号）',
     )
+    // 切号/会话复制按百分比展示
+    expect(formatJobProgress({ ...job, type: 'switch.run', progress: 50, total: 100 })).toBe('50%')
+    expect(formatJobDone({ ...job, type: 'session.copy', progress: 100, total: 100 }, '复制完成')).toBe(
+      '复制完成（100%）',
+    )
     expect(jobErrorMessage({ ...job, error: { code: 'upstream_timeout', message: '上游超时' } })).toBe(
       '上游超时',
     )

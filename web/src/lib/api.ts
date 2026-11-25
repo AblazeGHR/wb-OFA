@@ -4,6 +4,7 @@ import type {
   AccountsSnapshot,
   ApiErrorBody,
   CheckinLogsResponse,
+  ClientsResponse,
   Health,
   Job,
   JobAccepted,
@@ -12,8 +13,13 @@ import type {
   LoginFlow,
   LoginStartRequest,
   LoginStartResponse,
+  SessionCopyRequest,
+  SessionDetail,
+  SessionsClient,
+  SessionsResponse,
   Settings,
   SettingsPatch,
+  SwitchRequest,
   Variant,
 } from './types'
 
@@ -232,6 +238,48 @@ export const api = {
   ): Promise<CheckinLogsResponse> {
     const query = toQueryString({ accountId: params.accountId, limit: params.limit })
     return request<CheckinLogsResponse>(`/api/checkin/logs${query}`, { signal })
+  },
+
+  /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */
+  listClients(signal?: AbortSignal): Promise<ClientsResponse> {
+    return request<ClientsResponse>('/api/clients', { signal })
+  },
+
+  /** POST /api/switch —— 202 + jobId（switch.run）；已有任务 409，sidecar 未起 503。 */
+  switchAccount(payload: SwitchRequest, signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/switch', { method: 'POST', body: payload, signal })
+  },
+
+  /** GET /api/sessions?client=&accountId= —— 会话枚举（侧车代理）。 */
+  listSessions(
+    params: { client: SessionsClient; accountId: string; roots?: string },
+    signal?: AbortSignal,
+  ): Promise<SessionsResponse> {
+    const query = toQueryString({
+      client: params.client,
+      accountId: params.accountId,
+      roots: params.roots,
+    })
+    return request<SessionsResponse>(`/api/sessions${query}`, { signal })
+  },
+
+  /** GET /api/sessions/{client}/{id}?accountId= —— 会话详情。 */
+  getSession(
+    client: SessionsClient,
+    sessionId: string,
+    accountId: string,
+    signal?: AbortSignal,
+  ): Promise<SessionDetail> {
+    const query = toQueryString({ accountId })
+    return request<SessionDetail>(
+      `/api/sessions/${encodeURIComponent(client)}/${encodeURIComponent(sessionId)}${query}`,
+      { signal },
+    )
+  },
+
+  /** POST /api/sessions/copy —— 202 + jobId（session.copy）。 */
+  copySessions(payload: SessionCopyRequest, signal?: AbortSignal): Promise<JobAccepted> {
+    return request<JobAccepted>('/api/sessions/copy', { method: 'POST', body: payload, signal })
   },
 
   /** POST /api/accounts/{id}/checkin —— 202 + jobId，任务类型 checkin.run。 */

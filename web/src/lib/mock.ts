@@ -8,6 +8,8 @@ import type {
   CheckinLog,
   CheckinLogStatus,
   CheckinLogsResponse,
+  ClientProbe,
+  ClientsResponse,
   Health,
   Job,
   JobAccepted,
@@ -16,8 +18,14 @@ import type {
   LoginFlowStatus,
   LoginStartResponse,
   ScheduleKind,
+  SessionCopyStatus,
+  SessionDetail,
+  SessionSummary,
+  SessionsClient,
+  SessionsResponse,
   ScheduleTimes,
   Settings,
+  SwitchRequest,
   Variant,
 } from './types'
 
@@ -52,6 +60,14 @@ export interface MockOptions {
   settings?: Settings
   /** 覆盖任务日志；不传则按样例账号生成。 */
   checkinLogs?: CheckinLog[]
+  /** 覆盖五端探测结果。 */
+  clients?: ClientProbe[]
+  /** 模拟 sidecar 未启动：clients/switch/sessions 全部 503 sidecar_unavailable。 */
+  sidecarDown?: boolean
+  /** 生成多少条会话（按 client）。 */
+  sessionCounts?: Partial<Record<SessionsClient, number>>
+  /** 覆盖会话 id（用于复制结果 copied/already/error 的确定性断言）。 */
+  sessionIds?: Partial<Record<SessionsClient, string[]>>
 }
 
 interface MockJobState {
@@ -59,6 +75,8 @@ interface MockJobState {
   accountIds: string[]
   /** 首次轮询只回 running，让 UI 有机会显示进度。 */
   warmupTicks: number
+  /** 切号/复制任务完成时用来拼 result 的原始请求。 */
+  meta?: Record<string, unknown>
 }
 
 interface MockFlowState {
@@ -80,6 +98,11 @@ interface MockState {
   pollIntervalMs: number
   loginSequence: LoginFlowStatus[]
   settings: Settings
+  clients: ClientProbe[]
+  sidecarDown: boolean
+  sessions: Map<string, SessionSummary[]>
+  sessionCounts: { workbuddy: number; ide: number }
+  sessionIds: Partial<Record<SessionsClient, string[]>>
   checkinLogs: CheckinLog[]
   nextLogId: number
   /** 最近的请求，供测试断言“只提交改动项”之类的行为。 */
@@ -100,6 +123,26 @@ export const DEFAULT_SETTINGS: Settings = {
     active: { enabled: false, times: ['10:00'] },
   },
   credits: { cacheTtlSec: 60, staleSec: 300 },
+}
+
+/** 五端默认探测结果：CLI 仅国内版可用，jetbrains/vscode 标记为支持但未安装。 */
+function defaultClients(): ClientProbe[] {
+  return [
+    { target: 'workbuddy', installed: true, running: true, runningKnown: true, accountId: null, version: '5.5.3', supported: true },
+    { target: 'ide', installed: true, running: false, runningKnown: true, accountId: null, version: '1.2.0', supported: true },
+    { target: 'cli', installed: true, running: false, runningKnown: true, accountId: null, version: '0.9.4', supported: true },
+    { target: 'vscode', installed: false, running: false, runningKnown: true, accountId: null, version: null, supported: true },
+    {
+      target: 'jetbrains',
+      installed: false,
+      running: false,
+      runningKnown: false,
+      accountId: null,
+      version: null,
+      supported: false,
+      detail: { reason: '当前平台未实现' },
+    },
+  ]
 }
 
 const MAX_TIMES_PER_SCHEDULE = 6
@@ -237,6 +280,14 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
     loginSequence: options.loginSequence ?? [...DEFAULT_LOGIN_SEQUENCE],
     settings: structuredClone(options.settings ?? DEFAULT_SETTINGS),
+    clients: structuredClone(options.clients ?? defaultClients()),
+    sidecarDown: options.sidecarDown ?? false,
+    sessions: new Map(),
+    sessionCounts: {
+      workbuddy: options.sessionCounts?.workbuddy ?? 12,
+      ide: options.sessionCounts?.ide ?? 6,
+    },
+    sessionIds: structuredClone(options.sessionIds ?? {}),
     checkinLogs: logs,
     nextLogId: logs.reduce((max, log) => Math.max(max, log.id), 0),
     requests: [],
@@ -290,10 +341,16 @@ function findAccount(id: string): Account | undefined {
   return state.accounts.find((account) => account.id === id)
 }
 
-type MockJobType = 'credits.refresh' | 'checkin.run'
+type MockJobType = 'credits.refresh' | 'checkin.run' | 'switch.run' | 'session.copy'
 
-function createJob(accountIds: string[], type: MockJobType = 'credits.refresh'): MockJobState {
-  const total = accountIds.length
+function createJob(
+  accountIds: string[],
+  type: MockJobType = 'credits.refresh',
+  meta?: Record<string, unknown>,
+  message?: string,
+  totalOverride?: number,
+): MockJobState {
+  const total = totalOverride ?? accountIds.length
   const id = nextId('job_mock')
   const emptyMessage = type === 'checkin.run' ? '没有需要签到的账号' : '没有需要刷新的账号'
   const job: Job = {
@@ -302,13 +359,13 @@ function createJob(accountIds: string[], type: MockJobType = 'credits.refresh'):
     status: total === 0 ? 'done' : 'queued',
     progress: 0,
     total,
-    message: total === 0 ? emptyMessage : `已排队 ${total} 个账号`,
+    message: total === 0 ? emptyMessage : (message ?? `已排队 ${total} 个账号`),
     result: {},
     error: null,
     createdAt: nowIso(),
     updatedAt: nowIso(),
   }
-  const jobState: MockJobState = { job, accountIds, warmupTicks: total === 0 ? 0 : 1 }
+  const jobState: MockJobState = { job, accountIds, warmupTicks: total === 0 ? 0 : 1, meta }
   state.jobs.set(id, jobState)
   return jobState
 }
@@ -356,27 +413,38 @@ function applyCheckin(account: Account): void {
   appendCheckinLog(account.id, 'checkin', 'ok', '签到成功 +5 积分')
 }
 
-function advanceJob(jobState: MockJobState): void {
-  const { job } = jobState
-  if (isTerminalJobStatus(job.status)) return
-  const isCheckin = job.type === 'checkin.run'
-  const actionLabel = isCheckin ? '签到' : '刷新'
+const JOB_LABELS: Record<MockJobType, { running: string; done: string }> = {
+  'credits.refresh': { running: '刷新', done: '积分刷新完成' },
+  'checkin.run': { running: '签到', done: '签到完成' },
+  'switch.run': { running: '切换', done: '切号完成' },
+  'session.copy': { running: '复制会话', done: '会话复制完成' },
+}
 
-  if (jobState.warmupTicks > 0) {
-    jobState.warmupTicks -= 1
-    job.status = 'running'
-    job.message = `正在${actionLabel} 0/${job.total}`
-    job.updatedAt = nowIso()
-    return
-  }
+function buildCopyCopies(sessionIds: string[]): Array<Record<string, unknown>> {
+  return sessionIds.map((sourceId) => {
+    let status: SessionCopyStatus = 'copied'
+    if (sourceId.endsWith('-err')) status = 'error'
+    else if (sourceId.endsWith('-dup')) status = 'already'
+    return {
+      sourceId,
+      newId: status === 'error' ? '' : `${sourceId}-copy-mock`,
+      status,
+      error: status === 'error' ? { code: 'session_corrupt', message: '会话索引损坏（mock）' } : null,
+      workspace: status === 'error' ? null : 'mock-workspace',
+    }
+  })
+}
 
-  const progress = Math.min(job.progress + 1, job.total)
-  job.progress = progress
+function finishJob(jobState: MockJobState): void {
+  const { job, meta } = jobState
+  const labels = JOB_LABELS[job.type as MockJobType] ?? { running: '处理', done: '完成' }
+  job.status = 'done'
+  job.progress = job.total
+  job.message = `${labels.done}`
   job.updatedAt = nowIso()
 
-  if (progress >= job.total) {
-    job.status = 'done'
-    job.message = isCheckin ? '签到完成' : '积分刷新完成'
+  if (job.type === 'credits.refresh' || job.type === 'checkin.run') {
+    const isCheckin = job.type === 'checkin.run'
     job.result = isCheckin ? { checkedIn: job.total } : { refreshed: job.total }
     for (const accountId of jobState.accountIds) {
       const account = findAccount(accountId)
@@ -387,8 +455,81 @@ function advanceJob(jobState: MockJobState): void {
     return
   }
 
+  if (job.type === 'switch.run') {
+    const target = String(meta?.target ?? '')
+    const accountId = String(meta?.accountId ?? '')
+    job.result = {
+      ok: true,
+      target,
+      accountId,
+      sidecarJobId: `sjob_${job.id}`,
+      sidecar: { status: 'done', result: { ok: true, target, uidMasked: 'u***mock' } },
+    }
+    // 切号成功后，探测结果里的当前账号随之更新，clients 回源能看到变化
+    for (const client of state.clients) {
+      if (target === 'all' || client.target === target) client.accountId = accountId
+    }
+    return
+  }
+
+  const sessionIds = Array.isArray(meta?.sessionIds) ? (meta?.sessionIds as string[]) : []
+  const client = String(meta?.client ?? 'workbuddy')
+  const fromAccountId = String(meta?.fromAccountId ?? '')
+  const toAccountId = String(meta?.toAccountId ?? '')
+  const copies = buildCopyCopies(sessionIds)
+  const linkSuggestion = {
+    client,
+    sourceAccountId: fromAccountId,
+    copies: copies
+      .filter((item) => item.status !== 'error')
+      .map((item) => ({ accountId: toAccountId, sessionId: item.newId, updatedAt: nowIso() })),
+  }
+  job.result = {
+    client,
+    fromAccountId,
+    toAccountId,
+    sessionIds,
+    sidecarJobId: `sjob_${job.id}`,
+    linkSuggestion,
+    sidecar: {
+      status: 'done',
+      result: {
+        ok: copies.every((item) => item.status !== 'error'),
+        copies,
+        copiedCount: copies.filter((item) => item.status !== 'error').length,
+        errorCount: copies.filter((item) => item.status === 'error').length,
+        linkSuggestion,
+      },
+    },
+  }
+}
+
+function advanceJob(jobState: MockJobState): void {
+  const { job } = jobState
+  if (isTerminalJobStatus(job.status)) return
+  const labels = JOB_LABELS[job.type as MockJobType] ?? { running: '处理', done: '完成' }
+  // 积分/签到按账号计数；切号与会话复制是百分比任务，每轮推进 34%
+  const step = job.type === 'switch.run' || job.type === 'session.copy' ? 34 : 1
+
+  if (jobState.warmupTicks > 0) {
+    jobState.warmupTicks -= 1
+    job.status = 'running'
+    job.message = `正在${labels.running} 0/${job.total}`
+    job.updatedAt = nowIso()
+    return
+  }
+
+  const progress = Math.min(job.progress + step, job.total)
+  job.progress = progress
+  job.updatedAt = nowIso()
+
+  if (progress >= job.total) {
+    finishJob(jobState)
+    return
+  }
+
   job.status = 'running'
-  job.message = `正在${actionLabel} ${progress}/${job.total}`
+  job.message = `正在${labels.running} ${progress}/${job.total}`
 }
 
 function activeFlowForVariant(variant: Variant): MockFlowState | undefined {
@@ -727,6 +868,149 @@ function handleListJobs(search: URLSearchParams): MockResult {
   return { status: 200, body }
 }
 
+const SWITCH_TARGETS = ['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains', 'all']
+const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide']
+
+function sidecarGuard(): MockResult | null {
+  if (!state.sidecarDown) return null
+  return { status: 503, body: errorBody('sidecar_unavailable', 'sidecar 未运行（mock 模拟）') }
+}
+
+/** 确定性生成会话列表；按 client+account 缓存，保证多次请求 id 稳定。 */
+function sessionsFor(client: SessionsClient, accountId: string): SessionSummary[] {
+  const cacheKey = `${client}:${accountId}`
+  const cached = state.sessions.get(cacheKey)
+  if (cached) return cached
+
+  const customIds = state.sessionIds[client]
+  const count = customIds ? customIds.length : (state.sessionCounts[client] ?? 0)
+  const base = nowMs()
+  const sessions: SessionSummary[] = Array.from({ length: count }, (_, index) => ({
+    id: customIds ? customIds[index] : `s-${client}-${String(index + 1).padStart(2, '0')}`,
+    title: `${client === 'workbuddy' ? 'WorkBuddy' : 'IDE'} 会话 ${index + 1}`,
+    updatedAt: base - (index + 1) * 3_600_000,
+    messageCount: 4 + index * 3,
+    bytes: 2_048 * (index + 1),
+    workspace: `proj-${(index % 3) + 1}`,
+  }))
+  state.sessions.set(cacheKey, sessions)
+  return sessions
+}
+
+function handleClients(): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  const body: ClientsResponse = {
+    clients: state.clients.map((client) => structuredClone(client)),
+    probedAt: nowIso(),
+    sidecar: state.sidecarDown ? 'down' : 'ready',
+  }
+  return { status: 200, body }
+}
+
+function handleSwitch(body: unknown): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  if (typeof body !== 'object' || body === null) {
+    return { status: 422, body: errorBody('invalid_request', '请求体必须是对象') }
+  }
+  const payload = body as Partial<SwitchRequest>
+  const target = String(payload.target ?? '')
+  if (!SWITCH_TARGETS.includes(target)) {
+    return { status: 422, body: errorBody('invalid_request', 'target 非法') }
+  }
+  const accountId = String(payload.accountId ?? '')
+  if (!findAccount(accountId)) {
+    return { status: 404, body: errorBody('account_not_found', '账号不存在') }
+  }
+  for (const jobState of state.jobs.values()) {
+    if (!isTerminalJobStatus(jobState.job.status) && jobState.job.type === 'switch.run') {
+      return { status: 409, body: errorBody('switch_in_progress', '已有切换任务在执行') }
+    }
+  }
+  const jobState = createJob([accountId], 'switch.run', { target, accountId }, '切号中', 100)
+  return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+}
+
+function handleSessionsList(search: URLSearchParams): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  const client = search.get('client') as SessionsClient | null
+  const accountId = search.get('accountId') ?? ''
+  if (!client || !SESSION_CLIENTS.includes(client)) {
+    return { status: 422, body: errorBody('invalid_request', 'client 必须是 workbuddy 或 ide') }
+  }
+  if (!findAccount(accountId)) {
+    return { status: 404, body: errorBody('account_not_found', '账号不存在') }
+  }
+  const body: SessionsResponse = {
+    sessions: sessionsFor(client, accountId),
+    source: { client, accountId, variant: findAccount(accountId)?.variant, roots: [] },
+  }
+  return { status: 200, body }
+}
+
+function handleSessionDetail(client: string, sessionId: string, search: URLSearchParams): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  if (!SESSION_CLIENTS.includes(client as SessionsClient)) {
+    return { status: 422, body: errorBody('invalid_request', 'client 非法') }
+  }
+  const accountId = search.get('accountId') ?? ''
+  const session = sessionsFor(client as SessionsClient, accountId).find((item) => item.id === sessionId)
+  if (!session) {
+    return { status: 404, body: errorBody('session_not_found', '会话不存在') }
+  }
+  const detail: SessionDetail = {
+    ...structuredClone(session),
+    firstUserMessage: `这是 ${session.title} 的首条用户消息摘要（mock，仅详情接口返回）。`,
+  }
+  return { status: 200, body: detail }
+}
+
+function handleCopySessions(body: unknown): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  if (typeof body !== 'object' || body === null) {
+    return { status: 422, body: errorBody('invalid_request', '请求体必须是对象') }
+  }
+  const payload = body as {
+    client?: SessionsClient
+    fromAccountId?: string
+    toAccountId?: string
+    sessionIds?: string[]
+    options?: { restart?: boolean }
+  }
+  if (!payload.client || !SESSION_CLIENTS.includes(payload.client)) {
+    return { status: 422, body: errorBody('invalid_request', 'client 必须是 workbuddy 或 ide') }
+  }
+  const fromAccountId = String(payload.fromAccountId ?? '')
+  const toAccountId = String(payload.toAccountId ?? '')
+  if (!findAccount(fromAccountId) || !findAccount(toAccountId)) {
+    return { status: 404, body: errorBody('account_not_found', '账号不存在') }
+  }
+  if (fromAccountId === toAccountId) {
+    return { status: 422, body: errorBody('invalid_request', '源账号与目标账号不能相同') }
+  }
+  const sessionIds = Array.isArray(payload.sessionIds) ? payload.sessionIds : []
+  if (sessionIds.length === 0) {
+    return { status: 422, body: errorBody('invalid_request', 'sessionIds 不能为空') }
+  }
+  for (const jobState of state.jobs.values()) {
+    if (!isTerminalJobStatus(jobState.job.status) && jobState.job.type === 'session.copy') {
+      return { status: 409, body: errorBody('session_copy_in_progress', '已有会话复制任务在执行') }
+    }
+  }
+  const jobState = createJob(
+    [fromAccountId, toAccountId],
+    'session.copy',
+    { client: payload.client, fromAccountId, toAccountId, sessionIds },
+    '复制会话中',
+    100,
+  )
+  return { status: 202, body: { jobId: jobState.job.id } satisfies JobAccepted }
+}
+
 function handleRequest(request: MockRequest): MockResult {
   const url = new URL(request.path, 'http://mock.local')
   const path = url.pathname
@@ -737,7 +1021,7 @@ function handleRequest(request: MockRequest): MockResult {
       ok: true,
       version: '0.1.0-mock',
       uptimeSec: Math.floor((nowMs() - state.startedAt) / 1000),
-      sidecar: 'down',
+      sidecar: state.sidecarDown ? 'down' : 'ready',
     }
     return { status: 200, body }
   }
@@ -766,6 +1050,31 @@ function handleRequest(request: MockRequest): MockResult {
 
   if (path === '/api/checkin/logs' && method === 'GET') {
     return handleListCheckinLogs(url.searchParams)
+  }
+
+  if (path === '/api/clients' && method === 'GET') {
+    return handleClients()
+  }
+
+  if (path === '/api/switch' && method === 'POST') {
+    return handleSwitch(request.body)
+  }
+
+  if (path === '/api/sessions' && method === 'GET') {
+    return handleSessionsList(url.searchParams)
+  }
+
+  if (path === '/api/sessions/copy' && method === 'POST') {
+    return handleCopySessions(request.body)
+  }
+
+  const sessionDetailMatch = /^\/api\/sessions\/([^/]+)\/([^/]+)$/.exec(path)
+  if (sessionDetailMatch && method === 'GET') {
+    return handleSessionDetail(
+      decodeURIComponent(sessionDetailMatch[1]),
+      decodeURIComponent(sessionDetailMatch[2]),
+      url.searchParams,
+    )
   }
 
   if (path === '/api/jobs' && method === 'GET') {

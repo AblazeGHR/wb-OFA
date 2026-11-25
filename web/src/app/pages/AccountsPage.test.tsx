@@ -213,3 +213,15 @@ describe('账号页 · 签到', () => {
     expect(await screen.findByTestId('checkin-job-banner')).toHaveTextContent('签到完成')
   })
 })
+
+describe('账号页 · 切换入口', () => {
+  it('卡片上的切换入口预填该账号并默认 workbuddy', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_ai_01')
+    fireEvent.click(screen.getByTestId('switch-acc_mock_ai_01'))
+
+    expect(await screen.findByTestId('switch-account')).toHaveValue('acc_mock_ai_01')
+    expect(screen.getByTestId('switch-target')).toHaveValue('workbuddy')
+  })
+})

@@ -1,9 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, describeError } from '../../lib/api'
 import { isTerminalJobStatus } from '../../lib/format'
 import type { Job, JobAccepted } from '../../lib/types'
 import { accountsQueryKey } from '../accounts/queries'
+import { useJobPolling } from './useJobPolling'
 import { checkinLogsQueryKey } from '../tasks/queries'
 
 export type AccountJobAction = 'credits' | 'checkin'
@@ -40,8 +41,6 @@ export interface AccountJobController {
   reset: () => void
 }
 
-const JOB_POLL_INTERVAL_MS = 1_000
-
 /**
  * 账号任务控制器（积分刷新 / 签到）。
  *
@@ -54,18 +53,7 @@ export function useAccountJob(action: AccountJobAction): AccountJobController {
   const [startError, setStartError] = useState<string | null>(null)
   const settledJobRef = useRef<string | null>(null)
 
-  const jobQuery = useQuery({
-    queryKey: ['job', jobId],
-    queryFn: ({ signal }) => api.getJob(jobId as string, signal),
-    enabled: jobId !== null,
-    refetchInterval: (query) => {
-      const data = query.state.data
-      return data && isTerminalJobStatus(data.status) ? false : JOB_POLL_INTERVAL_MS
-    },
-    retry: 2,
-    staleTime: 0,
-    gcTime: 60_000,
-  })
+  const jobQuery = useJobPolling(jobId)
 
   const mutation = useMutation({
     mutationFn: (accountId?: string) => ACTIONS[action].start(accountId),

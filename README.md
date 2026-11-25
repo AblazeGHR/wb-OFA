@@ -14,7 +14,7 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 
 ## 当前能力（P0 + P1）
 
-- **账号**：国内/国际版扫码登录、独立账号库、DPAPI 加密凭据、实时积分与到期、签到/活跃/保活、自动轮换（CLI）。
+- **账号**：国内/国际版扫码登录、独立账号库、DPAPI 加密凭据、实时积分与积分包到期、签到/活跃/保活、自动轮换（CLI）。
 - **切号**：WorkBuddy、CodeBuddy IDE、CodeBuddy CLI、VS Code 插件、JetBrains 插件五端；`all` 扇出与部分失败聚合。
 - **会话**：三端会话枚举/详情/复制（新 id、源不变）、关联组持久化、增量同步（append/conflict/overwrite）。
 - **网关**：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`count_tokens`、`/v1/models`；账号池选号/冷却/粘性、401 刷新、真流式透传。
@@ -100,7 +100,7 @@ pnpm build             # 产物 web/dist，由主服务同源托管
 pnpm test              # vitest + @testing-library/react
 ```
 
-- `VITE_MOCK=1` 时 `src/lib/mock.ts` 接管全部 `/api` 请求（3 个样例账号、登录流程状态推进、积分刷新与签到任务、调度设置、任务日志），不需要先启动 FastAPI。
+- `VITE_MOCK=1` 时 `src/lib/mock.ts` 接管全部 `/api` 请求（3 个样例账号与积分包、登录流程状态推进、积分刷新与签到任务、模型限额、调度设置、任务日志），不需要先启动 FastAPI。
 - 已实现页面：账号、任务记录、本机（五端切号）、会话（浏览/复制）、关联会话、Token 统计、模型中心、测试台、密钥、请求日志、统计、设置（调度/外观/网关/自动轮换）。
 - 主题支持 浅色 / 夜晚 / 跟随系统（顶栏图标与设置页都可切换）：`<html class="night">` 由 index.html 首帧内联脚本应用，避免闪白；偏好存 localStorage `ofa.theme`。
 - 界面不展示任何 token；账号信息只有 `nickname` / `uidMasked`。

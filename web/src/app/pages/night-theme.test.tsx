@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ReactNode } from 'react'
+import AccountsPage from './AccountsPage'
 import ClientsPage from './ClientsPage'
 import SessionsPage from './SessionsPage'
 import { ToastProvider } from '../ui/toast'
@@ -48,5 +49,18 @@ describe('夜晚主题 · 新页面', () => {
     expect(html).toContain('dark:bg-slate-900')
     expect(html).toContain('dark:border-slate-800')
     expect(html).toContain('dark:text-slate-100')
+  })
+})
+
+describe('夜晚主题 · 账号页', () => {
+  it('卡片、网格与操作按钮都带深色类', async () => {
+    renderPage(<AccountsPage />)
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    const html = document.body.innerHTML
+    expect(html).toContain('dark:bg-slate-900')
+    expect(html).toContain('dark:border-slate-800')
+    expect(html).toContain('dark:text-slate-100')
+    expect(screen.getByTestId('accounts-cards').className).toContain('lg:grid-cols-2')
   })
 })

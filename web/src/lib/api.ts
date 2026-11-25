@@ -22,6 +22,7 @@ import type {
   LinkSyncResponse,
   LogsResponse,
   ModelsResponse,
+  RateLimitsResponse,
   RotateStatus,
   StatsDailyResponse,
   StatsHourlyResponse,
@@ -440,6 +441,11 @@ export const api = {
   /** POST /api/rotate/run-now —— 202 + jobId（不受 enabled 限制）。 */
   rotateRunNow(signal?: AbortSignal): Promise<JobAccepted> {
     return request<JobAccepted>('/api/rotate/run-now', { method: 'POST', signal })
+  },
+
+  /** GET /api/rate-limits —— 账号维度的模型限额台账（网关日志聚合）。 */
+  listRateLimits(signal?: AbortSignal): Promise<RateLimitsResponse> {
+    return request<RateLimitsResponse>('/api/rate-limits', { signal })
   },
 
   /** GET /api/models?refresh= —— 模型目录（refresh=true 强制探测上游）。 */

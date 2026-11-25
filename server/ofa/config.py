@@ -32,6 +32,13 @@ DEFAULT_SWITCH_TIMEOUT_SEC = 600.0  # 单次切号上限 10 分钟（契约）
 DEFAULT_SWITCH_POLL_SEC = 0.4
 # 会话关联同步：单个副本的超时（sidecar 同步返回，多副本串行）
 DEFAULT_SESSION_SYNC_TIMEOUT_SEC = 60.0
+# 请求体上限：管理 API 1MB、网关 32MB（Cookie 之外的又一道资源防线）
+DEFAULT_MAX_API_BODY_BYTES = 1024 * 1024
+DEFAULT_MAX_GATEWAY_BODY_BYTES = 32 * 1024 * 1024
+# 本地运维表保留策略
+DEFAULT_JOBS_RETENTION_DAYS = 30
+DEFAULT_JOBS_MAX_ROWS = 5000
+DEFAULT_API_KEY_IPS_MAX_PER_KEY = 5000
 
 
 def default_sidecar_bin(repo_root: Path | None = None) -> Path:
@@ -138,6 +145,12 @@ class Settings:
     switch_timeout_sec: float = DEFAULT_SWITCH_TIMEOUT_SEC
     switch_poll_sec: float = DEFAULT_SWITCH_POLL_SEC
     session_sync_timeout_sec: float = DEFAULT_SESSION_SYNC_TIMEOUT_SEC
+    sidecar_token: str | None = None
+    max_api_body_bytes: int = DEFAULT_MAX_API_BODY_BYTES
+    max_gateway_body_bytes: int = DEFAULT_MAX_GATEWAY_BODY_BYTES
+    jobs_retention_days: int = DEFAULT_JOBS_RETENTION_DAYS
+    jobs_max_rows: int = DEFAULT_JOBS_MAX_ROWS
+    api_key_ips_max_per_key: int = DEFAULT_API_KEY_IPS_MAX_PER_KEY
 
     # ── 派生路径 ──────────────────────────────────────────
     @property
@@ -209,6 +222,21 @@ class Settings:
                     'OFA_SESSION_SYNC_TIMEOUT',
                     int(DEFAULT_SESSION_SYNC_TIMEOUT_SEC),
                 )
+            ),
+            # 外部 sidecar（AUTOSTART=false）用它做共享密钥；自动拉起时会生成新值
+            sidecar_token=(environ.get('OFA_SIDECAR_TOKEN') or '').strip() or None,
+            max_api_body_bytes=_env_int(
+                environ, 'OFA_MAX_API_BODY_BYTES', DEFAULT_MAX_API_BODY_BYTES
+            ),
+            max_gateway_body_bytes=_env_int(
+                environ, 'OFA_MAX_GATEWAY_BODY_BYTES', DEFAULT_MAX_GATEWAY_BODY_BYTES
+            ),
+            jobs_retention_days=_env_int(
+                environ, 'OFA_JOBS_RETENTION_DAYS', DEFAULT_JOBS_RETENTION_DAYS
+            ),
+            jobs_max_rows=_env_int(environ, 'OFA_JOBS_MAX_ROWS', DEFAULT_JOBS_MAX_ROWS),
+            api_key_ips_max_per_key=_env_int(
+                environ, 'OFA_API_KEY_IPS_MAX_PER_KEY', DEFAULT_API_KEY_IPS_MAX_PER_KEY
             ),
         )
 

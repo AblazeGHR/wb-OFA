@@ -26,6 +26,7 @@ from .api import switch as switch_api
 from .api.deps import require_admin
 from .api.errors import ApiError, install_exception_handlers
 from .config import Settings
+from .middleware import BodyLimitMiddleware, SecurityHeadersMiddleware
 from .gateway import admin as gateway_settings_admin
 from .gateway import router as gateway_router
 from .runtime import Runtime
@@ -60,6 +61,13 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
 
     app = FastAPI(title='OFA', version=resolved.version, lifespan=lifespan)
     install_exception_handlers(app)
+    # 顺序：请求体上限在内、安全头在外（413 也要带 nosniff）
+    app.add_middleware(
+        BodyLimitMiddleware,
+        api_limit=resolved.max_api_body_bytes,
+        gateway_limit=resolved.max_gateway_body_bytes,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
 
     guarded = [Depends(require_admin)]
     app.include_router(health_api.router, prefix='/api', dependencies=guarded)

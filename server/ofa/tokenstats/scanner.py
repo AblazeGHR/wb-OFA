@@ -37,8 +37,14 @@ MAX_LINE_BYTES = 8 * 1024 * 1024
 #: 单个文件内 day/model/project 维度上限，防异常文件把缓存撑爆。
 MAX_DIMENSION_KEYS = 200
 OTHER_KEY = '其他'
-#: IDE 的 index.json 整文件解析上限。
+#: IDE 的 index.json / 插件会话文件整文件解析上限。
 MAX_JSON_BYTES = 64 * 1024 * 1024
+#: 跨来源去重索引上限（只收 IDE / VS Code 插件来源，量级很小）。
+MAX_DEDUPE = 50_000
+#: 参与跨来源去重的来源：同一 conversation 可能在 VS Code 插件与 CodeBuddyExtension
+#: 各存一份，按 (sessionId, messageId) 去重才不会双计。CLI/WorkBuddy 的日志量级大、
+#: 且不会跨来源重复，不进入索引（避免缓存膨胀）。
+DEDUPE_SOURCES = frozenset({'vscode', 'codebuddy-ide'})
 
 
 @dataclass
@@ -257,6 +263,7 @@ class ScanReport:
     unchanged: int = 0
     removed: int = 0
     duplicates: int = 0
+    deduped: int = 0
     parse_errors: int = 0
     cache_bytes: int = 0
     cache_rebuilt: bool = False
@@ -270,6 +277,7 @@ class ScanReport:
             'unchanged': self.unchanged,
             'removed': self.removed,
             'duplicates': self.duplicates,
+            'deduped': self.deduped,
             'parseErrors': self.parse_errors,
             'cacheBytes': self.cache_bytes,
             'cacheRebuilt': self.cache_rebuilt,
@@ -329,6 +337,10 @@ class TokenStatsScanner:
         self._clock = clock
         #: 最近一次扫描的完整条目表（service 用它构建快照）。
         self.last_entries: dict[str, FileEntry] = {}
+        #: 跨来源去重索引：fingerprint -> owner file key（持久化进缓存）。
+        self._dedupe: dict[str, str] = {}
+        self._deduped = 0
+        self._ide_meta: dict[str, dict[str, dict[str, Any]]] = {}
 
     # ── 缓存 ─────────────────────────────────────────────
     def load_state(self) -> tuple[dict[str, FileEntry], dict[str, Any]]:
@@ -349,6 +361,16 @@ class TokenStatsScanner:
             entry = FileEntry.from_dict(str(key), value)
             if entry is not None:
                 entries[entry.key] = entry
+        dedupe: dict[str, str] = {}
+        for fingerprint, owner in _mapping(raw.get('dedupe')).items():
+            if (
+                isinstance(fingerprint, str)
+                and isinstance(owner, str)
+                and 0 < len(fingerprint) <= 80
+                and 0 < len(owner) <= 80
+            ):
+                dedupe[fingerprint] = owner
+        meta['dedupe'] = dedupe
         return entries, meta
 
     def _save_state(self, entries: Mapping[str, FileEntry], report: ScanReport) -> None:
@@ -356,6 +378,8 @@ class TokenStatsScanner:
             'version': CACHE_VERSION,
             'generatedAt': now_iso(),
             'files': {key: entry.to_dict() for key, entry in entries.items()},
+            # 跨来源去重索引：只存短哈希，不含会话 id / 消息 id 原文。
+            'dedupe': dict(self._dedupe),
         }
         data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -381,15 +405,19 @@ class TokenStatsScanner:
         report = ScanReport(started_at=now_iso())
         previous, meta = self.load_state()
         report.cache_rebuilt = bool(meta.get('rebuilt'))
+        self._dedupe = dict(meta.get('dedupe') or {})
+        self._deduped = 0
+        self._ide_meta = {}
 
         targets: list[tuple[source_defs.SourceSpec, Path, Path]] = []
         for spec in self.sources:
             for root in spec.roots:
-                iterator = (
-                    source_defs.iter_jsonl_files(root)
-                    if spec.kind == source_defs.JSONL_KIND
-                    else source_defs.iter_ide_index_files(root)
-                )
+                if spec.kind == source_defs.JSONL_KIND:
+                    iterator = source_defs.iter_jsonl_files(root)
+                elif spec.kind == source_defs.GENIE_KIND:
+                    iterator = source_defs.iter_genie_conversation_files(root)
+                else:
+                    iterator = source_defs.iter_ide_index_files(root)
                 for path in iterator:
                     targets.append((spec, root, path))
 
@@ -413,6 +441,11 @@ class TokenStatsScanner:
 
         report.files = len(entries)
         report.removed = len(set(previous) - set(entries))
+        # 文件被删掉后，它占用的 fingerprint 要释放，否则副本永远计不进来。
+        self._dedupe = {
+            fingerprint: owner for fingerprint, owner in self._dedupe.items() if owner in entries
+        }
+        report.deduped = self._deduped
         duplicates = self._duplicate_keys(entries)
         report.duplicates = len(duplicates)
         for key in duplicates:
@@ -472,6 +505,8 @@ class TokenStatsScanner:
 
         if spec.kind == source_defs.JSONL_KIND:
             return self._scan_jsonl(spec, root, path, key, previous, stat), True
+        if spec.kind == source_defs.GENIE_KIND:
+            return self._scan_genie(spec, root, path, key, stat), True
         return self._scan_ide(spec, root, path, key, previous, stat), True
 
     def _scan_jsonl(
@@ -491,6 +526,8 @@ class TokenStatsScanner:
             or (stat.st_size == entry.size and entry.size > 0)
         )
         if reset:
+            # 从头重扫：先把这个文件此前占用的 fingerprint 释放，重扫时重新认领。
+            self._release_owner(key)
             entry = FileEntry(
                 key=key,
                 source=spec.key,
@@ -566,6 +603,142 @@ class TokenStatsScanner:
         session_id = usage_fields.extract_session_id(record, _session_fallback(Path(entry.name)))
         entry.add_usage(usage, day=day, model=model, project=project, session_id=session_id, ts=ts)
 
+    # ── 跨来源去重 ───────────────────────────────────────
+    def _claim_record(
+        self,
+        entry: FileEntry,
+        session_id: str,
+        record_id: Any,
+        ts: int | None,
+        usage: usage_fields.Usage,
+        model: str,
+    ) -> bool:
+        """认领一条记录的 fingerprint；返回 False 表示别的来源已经计过。"""
+        if entry.source not in DEDUPE_SOURCES:
+            return True
+        key_part = ''
+        if isinstance(record_id, str) and record_id.strip():
+            key_part = record_id.strip()
+        if not key_part:
+            # 没有记录 id 时退回内容 hash（时间 + 用量 + 模型），仍可跨来源对齐。
+            key_part = f'{ts}|{usage.input}|{usage.output}|{usage.read}|{usage.write}|{model}'
+        fingerprint = hashlib.sha1(f'{session_id}\x1f{key_part}'.encode('utf-8', 'replace')).hexdigest()[:20]
+        owner = self._dedupe.get(fingerprint)
+        if owner is not None and owner != entry.key:
+            self._deduped += 1
+            return False
+        if owner is None:
+            self._dedupe[fingerprint] = entry.key
+            if len(self._dedupe) > MAX_DEDUPE:
+                overflow = len(self._dedupe) - MAX_DEDUPE
+                for stale in list(self._dedupe)[:overflow]:
+                    self._dedupe.pop(stale, None)
+        return True
+
+    def _release_owner(self, owner: str) -> None:
+        if not self._dedupe:
+            return
+        for fingerprint in [key for key, value in self._dedupe.items() if value == owner]:
+            self._dedupe.pop(fingerprint, None)
+
+    # ── VS Code 插件（genie-history）─────────────────────
+    def _scan_genie(
+        self,
+        spec: source_defs.SourceSpec,
+        root: Path,
+        path: Path,
+        key: str,
+        stat: os.stat_result,
+    ) -> FileEntry:
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            relative = Path(path.name)
+        workspace = relative.parts[0] if len(relative.parts) > 1 else ''
+        project = (
+            usage_fields.decode_workspace_name(workspace)
+            or usage_fields.UNKNOWN_PROJECT
+        )
+        entry = FileEntry(
+            key=key,
+            source=spec.key,
+            name=path.name[:120],
+            mtime_ns=stat.st_mtime_ns,
+            size=stat.st_size,
+            offset=stat.st_size,
+            project=project,
+        )
+        # 整文件重解析：先释放旧认领，避免同一文件变化后残留 fingerprint。
+        self._release_owner(key)
+        if stat.st_size > MAX_JSON_BYTES:
+            entry.errors += 1
+            return entry
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            entry.errors += 1
+            return entry
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            entry.errors += 1
+            return entry
+        for conversation in _conversations_in(payload):
+            self._fold_conversation(entry, conversation, path)
+        return entry
+
+    def _fold_conversation(self, entry: FileEntry, conversation: Mapping[str, Any], path: Path) -> None:
+        session_id = str(
+            conversation.get('id')
+            or conversation.get('conversationId')
+            or path.parent.name
+            or path.stem
+        )[:120]
+        conversation_ts = usage_fields.extract_timestamp_ms(
+            {'timestamp': conversation.get('lastMessageAt') or conversation.get('createdAt')}
+        )
+        conversation_model = usage_fields.extract_model(conversation)
+        requests = conversation.get('requests')
+        if not isinstance(requests, list):
+            return
+        for request in requests:
+            if not isinstance(request, Mapping):
+                entry.errors += 1
+                continue
+            usage = usage_fields.extract_usage(request)
+            if usage is None:
+                continue
+            ts = usage_fields.extract_timestamp_ms(request) or conversation_ts
+            day = usage_fields.local_day(ts) if ts is not None else None
+            model = usage_fields.extract_model(request)
+            if model == usage_fields.UNKNOWN_MODEL and conversation_model != usage_fields.UNKNOWN_MODEL:
+                model = conversation_model
+            project = usage_fields.project_from_record(request) or entry.project
+            if not self._claim_record(entry, session_id, request.get('id'), ts, usage, model):
+                continue
+            entry.add_usage(
+                usage, day=day, model=model, project=project, session_id=session_id, ts=ts
+            )
+
+    def _ide_conversation_meta(self, path: Path) -> Mapping[str, Any]:
+        """读取 `<history>/<workspace>/index.json` 里的 conversation 元数据（按工作区缓存）。"""
+        workspace_index = path.parent.parent / 'index.json'
+        cache_key = str(workspace_index)
+        if cache_key not in self._ide_meta:
+            mapping: dict[str, dict[str, Any]] = {}
+            try:
+                raw = workspace_index.read_text(encoding='utf-8')
+                payload = json.loads(raw)
+            except (OSError, ValueError, UnicodeDecodeError):
+                payload = None
+            conversations = payload.get('conversations') if isinstance(payload, Mapping) else None
+            if isinstance(conversations, list):
+                for conversation in conversations:
+                    if isinstance(conversation, Mapping) and conversation.get('id'):
+                        mapping[str(conversation['id'])] = dict(conversation)
+            self._ide_meta[cache_key] = mapping
+        return self._ide_meta[cache_key].get(path.parent.name, {})
+
     def _scan_ide(
         self,
         spec: source_defs.SourceSpec,
@@ -588,6 +761,8 @@ class TokenStatsScanner:
             offset=stat.st_size,
             project=project,
         )
+        # 整文件重解析：先释放旧认领，重扫时重新 claim（内容可能已删改）。
+        self._release_owner(key)
         if stat.st_size > MAX_JSON_BYTES:
             entry.errors += 1
             return entry
@@ -605,6 +780,9 @@ class TokenStatsScanner:
         if not isinstance(requests, list):
             return entry
         conversation_id = path.parent.name[:120] or _session_fallback(path)
+        # 工作区级 index.json 里有 conversation 元数据（部分版本带 selectedModelId）。
+        meta = self._ide_conversation_meta(path)
+        meta_model = usage_fields.extract_model(meta) if meta else usage_fields.UNKNOWN_MODEL
         for request in requests:
             if not isinstance(request, Mapping):
                 entry.errors += 1
@@ -615,17 +793,40 @@ class TokenStatsScanner:
             usage = usage_fields.extract_usage({'usage': usage_raw})
             if usage is None:
                 continue
-            ts = usage_fields.extract_timestamp_ms(
-                {'timestamp': request.get('timestamp', request.get('ts', request.get('createdAt')))}
-            )
+            ts = usage_fields.extract_timestamp_ms(request)
             day = usage_fields.local_day(ts) if ts is not None else None
             model = usage_fields.extract_model(request)
+            if model == usage_fields.UNKNOWN_MODEL and meta_model != usage_fields.UNKNOWN_MODEL:
+                model = meta_model
             project = usage_fields.project_from_record(request) or entry.project
+            if not self._claim_record(entry, conversation_id, request.get('id'), ts, usage, model):
+                continue
             entry.add_usage(
                 usage, day=day, model=model, project=project, session_id=conversation_id, ts=ts
             )
         entry.hash_full = False  # IDE 文件不参与重复文件去重
         return entry
+
+
+def _conversations_in(payload: Any) -> list[Mapping[str, Any]]:
+    """插件会话文件可能是单会话、归档（conversations[]）或裸数组，三种都收。"""
+    if isinstance(payload, Mapping):
+        conversations = payload.get('conversations')
+        if isinstance(conversations, list):
+            return [item for item in conversations if isinstance(item, Mapping)]
+        if isinstance(payload.get('requests'), list):
+            return [payload]
+        nested = payload.get('conversation')
+        if isinstance(nested, Mapping):
+            return [nested]
+        return []
+    if isinstance(payload, list):
+        return [
+            item
+            for item in payload
+            if isinstance(item, Mapping) and isinstance(item.get('requests'), list)
+        ]
+    return []
 
 
 def _discard_until_newline(handle) -> None:  # noqa: ANN001 - BinaryIO

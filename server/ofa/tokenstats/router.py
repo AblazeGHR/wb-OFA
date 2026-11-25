@@ -54,7 +54,9 @@ def build_router() -> APIRouter:
     ) -> JSONResponse:
         service = _service_for(request)
         await service.ensure_background_scan()
-        payload = aggregate.build_overview(service.snapshot(), aggregate.clamp_days(days))
+        payload = aggregate.build_overview(
+            service.snapshot(), aggregate.clamp_days(days), source_status=service.source_status()
+        )
         return JSONResponse(payload, headers=headers)
 
     @router.get('/daily')

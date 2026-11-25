@@ -23,6 +23,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
+# 与 wb-switch-core 同版本：沿用它那套 Electron 数据目录约定（%APPDATA% / XDG）。
+dirs = "5"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# 测试夹具：生成 Chromium Local State 的 `os_crypt.encrypted_key`（DPAPI 保护后 base64）。
+base64 = "0.22"

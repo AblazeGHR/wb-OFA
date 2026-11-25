@@ -9,6 +9,7 @@
 //! - [`jobs`]：任务存储、切换互斥（同一时刻只允许一个 switch job）
 //! - [`switch`]：按 target 分派到 `workbuddy` / `cli`，其余返回 `not_supported`
 //! - [`probe`]：五端客户端探测
+//! - [`win`]：Windows 进程/窗口最小系统调用面（非 Windows 为空实现）
 //! - [`logging`]：强制脱敏的日志层（token 永不入日志）
 //! - [`model`]：请求 / 响应模型与掩码工具
 
@@ -19,6 +20,7 @@ pub mod logging;
 pub mod model;
 pub mod probe;
 pub mod switch;
+pub mod win;
 
 pub use api::{router, AppState};
 pub use jobs::{Job, JobRuntime};

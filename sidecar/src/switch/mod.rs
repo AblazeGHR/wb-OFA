@@ -1,12 +1,25 @@
 //! 切号执行层：按 target 分派到具体实现。
 //!
-//! 本里程碑只实现 Windows 上的两条路径：
-//! - `workbuddy`：`wb-switch-core::auth_file` + `process`（关进程 → 写登录态 → 重启）；
-//! - `cli`：CodeBuddy CLI 的 `settings.json` env 认证（见 [`cli`] 里的复用手法说明）。
+//! 支持矩阵（Windows 为第一优先平台）：
 //!
-//! 其余 target 一律 [`RunError::not_supported`]，由上层转成 `not_supported` 响应。
+//! | target | 实现 | 复用方式 |
+//! |---|---|---|
+//! | `workbuddy` | ✅ 跨平台 | `auth_file` + `process` |
+//! | `ide` | ✅ Windows | `vscode_cn_inject::inject_secret_for` + core 的 session JSON 构造 |
+//! | `cli` | ✅ Windows | `~/.codebuddy/settings.json` env（同上游格式） |
+//! | `vscode` | ✅ Windows | `inject_secret_for` + `close_vscode_for_switch` + `build_ext_session_json` |
+//! | `jetbrains` | ✅ Windows | 自实现 `secret-storage.xml`（同上游格式）+ Win32 SC_CLOSE |
+//! | `all` | ✅ Windows | 按 workbuddy→ide→cli→vscode→jetbrains 扇出 |
+//!
+//! 约束：不读不写 `~/.wb-switch/accounts.json`；账号对象一律来自请求体；
+//! 所有写入前都把旧值留在内存里做还原点，绝不写旧应用目录。
 
+pub mod all;
 pub mod cli;
+pub mod client;
+pub mod ide;
+pub mod jetbrains;
+pub mod vscode;
 pub mod workbuddy;
 
 use serde_json::Value;
@@ -50,6 +63,11 @@ impl RunError {
 
     pub fn client_not_installed(message: impl Into<String>) -> Self {
         Self::new(code::CLIENT_NOT_INSTALLED, message)
+    }
+
+    /// 客户端正在运行且本次不允许重启（`options.restart=false`）。
+    pub fn client_running(message: impl Into<String>) -> Self {
+        Self::new(code::CLIENT_RUNNING, message)
     }
 
     pub fn process_error(message: impl Into<String>) -> Self {
@@ -100,24 +118,66 @@ impl SwitchRunner for CoreRunner {
     }
 }
 
+/// 读取客户端 `state.vscdb` 里的既有 secret。
+///
+/// 空库 / ItemTable 尚未初始化（`no such table`）按「没有既有值」处理——这是刚从
+/// 「客户端装好但插件从未登录」的状态进入的正常形态，不是错误（上游 `read_secret_for`
+/// 只在 `has_secret_row_for` 里吞这个错误，写入路径需要我们这一侧也对齐）。
+pub(crate) fn read_existing_secret(
+    target: &wb_switch_core::modules::vscode_cn_inject::VscodeSafeStorageTarget,
+    data_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    match wb_switch_core::modules::vscode_cn_inject::read_secret_for(target, Some(data_dir)) {
+        Ok(value) => Ok(value),
+        Err(error) if error.to_ascii_lowercase().contains("no such table") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// 按 target 分派（测试可直接调用，不必经过 Job 编排）。
 pub fn dispatch(input: &SwitchInput, progress: &dyn Fn(u32, &str)) -> Result<Value, RunError> {
     match input.target {
         Target::Workbuddy => workbuddy::run(input, progress),
+        Target::Ide => platform_gate(Target::Ide, "CodeBuddy IDE", ide::run, input, progress),
         Target::Cli => cli::run(input, progress),
-        other => Err(RunError::not_supported(format!(
-            "target={} 的切号尚未实现（本里程碑仅支持 workbuddy、cli）",
-            other.as_str()
-        ))),
+        Target::Vscode => {
+            platform_gate(Target::Vscode, "VS Code 插件", vscode::run, input, progress)
+        }
+        Target::Jetbrains => platform_gate(
+            Target::Jetbrains,
+            "JetBrains 插件",
+            jetbrains::run,
+            input,
+            progress,
+        ),
+        Target::All => platform_gate(Target::All, "target=all 扇出", all::run, input, progress),
     }
+}
+
+/// 平台闸门：非 Windows 明确报 `not_supported`（不做「静默跳过」）。
+fn platform_gate(
+    target: Target,
+    label: &str,
+    run: fn(&SwitchInput, &dyn Fn(u32, &str)) -> Result<Value, RunError>,
+    input: &SwitchInput,
+    progress: &dyn Fn(u32, &str),
+) -> Result<Value, RunError> {
+    if !target.implemented() {
+        return Err(RunError::not_supported(format!(
+            "{label}（target={}）目前只在 Windows 实现；当前平台返回 not_supported",
+            target.as_str()
+        )));
+    }
+    run(input, progress)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AccountPayload, SwitchOptions};
+    use crate::model::AccountPayload;
     use serde_json::json;
 
+    #[cfg(not(windows))]
     fn input(target: Target) -> SwitchInput {
         SwitchInput {
             target,
@@ -133,11 +193,22 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_targets_are_not_supported() {
+    fn windows_supports_every_target() {
+        assert!(Target::Workbuddy.implemented());
+        assert_eq!(Target::Ide.implemented(), cfg!(windows));
+        assert_eq!(Target::Vscode.implemented(), cfg!(windows));
+        assert_eq!(Target::Jetbrains.implemented(), cfg!(windows));
+        assert_eq!(Target::All.implemented(), cfg!(windows));
+        assert_eq!(Target::Cli.implemented(), cfg!(windows));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_targets_report_not_supported_explicitly() {
         for target in [Target::Ide, Target::Vscode, Target::Jetbrains, Target::All] {
             let error = dispatch(&input(target), &|_, _| {}).unwrap_err();
-            assert_eq!(error.code, code::NOT_SUPPORTED, "{}", target.as_str());
-            assert!(error.message.contains(target.as_str()));
+            assert_eq!(error.code, code::NOT_SUPPORTED);
+            assert!(error.message.contains("Windows"), "{}", error.message);
         }
     }
 

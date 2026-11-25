@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import namedtuple
 from contextlib import contextmanager
 
+import httpx
 import pytest
 import respx
 from starlette.testclient import TestClient
@@ -76,6 +78,11 @@ def new_key(client: TestClient, **overrides) -> dict:
 
 def auth(secret: str) -> dict[str, str]:
     return {'Authorization': f'Bearer {secret}'}
+
+
+def auth_bad_key() -> str:
+    """一把格式合法但库里不存在的密钥（401 用）。"""
+    return 'sk-ofa-' + '0' * 40
 
 
 def chat(client: TestClient, secret: str, *, model: str = MODEL, stream: bool = False):
@@ -299,8 +306,15 @@ def test_model_allowlist_rejects_other_model_then_allows_listed(live: Live) -> N
     assert allowed.status_code == 200
 
     rows = log_rows(live.client)
-    assert len(rows) == 1  # 403 在 handler 早期拦下，不产生流水（见报告「已知缺口」）
-    assert rows[0]['model'] == 'kimi-k3'
+    assert len(rows) == 2
+    allowed_row, rejected_row = rows[0], rows[1]  # 倒序：新的在前
+    assert allowed_row['statusCode'] == 200 and allowed_row['model'] == 'kimi-k3'
+    assert allowed_row['keyId'] == key['id']
+    # 前置拒绝也进流水：model 空、不归属具体 key（见 ofa/api/errors.py 的补记逻辑）
+    assert rejected_row['statusCode'] == 403
+    assert rejected_row['errorCode'] == 'model_not_allowed'
+    assert rejected_row['keyId'] is None
+    assert rejected_row['model'] == ''
 
 
 # ── 8. 三协议各一笔：protocol 字段与统计 ────────────────
@@ -456,31 +470,177 @@ def test_stats_agree_with_logs_across_requests(live: Live) -> None:
     assert usage['totals']['tokens'] == today['tokens']
 
 
-# ── 14. 已知缺口：密钥鉴权类失败（401/403/429）不落流水 ───
-def test_auth_failures_are_not_logged_yet(live: Live) -> None:
-    """**已知缺口**（本片只记录、不修）：鉴权/白名单/配额在 `require_api_key` 与
-    handler 早期被拦下，还没走到 `relay.finish()`，因此不写 `request_logs`。
+# ── 14. 前置拒绝（401/403/429）也进流水与错误率 ─────────
+def test_preflight_rejections_are_logged(live: Live) -> None:
+    """1 笔 200 + 401 + 403 + 429 → `/api/logs` 4 行、`errorRate=0.75`。
 
-    影响：管理端日志页看不到「被拒绝的请求」，错误率只覆盖进入 relay 的请求
-    （503/502/上游 4xx）。修法在 `gateway/auth.py` 或 `gateway/chat.py`（他人所有权），
-    本片不动；等写侧补上后把本用例改成断言 4 条。
+    401/403/429 都在 `relay` 之前被拦下（`require_api_key` 与 handler 早期校验），
+    由 `ofa/api/errors.py` 的补记逻辑写入最小流水：不读请求体、不记 header/prompt。
     """
     seed_account(live.runtime)
-    key = new_key(live.client, name='denied')
+    key = new_key(live.client, name='denied', tokenQuota=10)
 
-    with upstream():
-        assert chat(live.client, key['secret']).status_code == 200
-    assert len(log_rows(live.client)) == 1
+    with upstream(prompt=11, completion=7):
+        assert chat(live.client, key['secret']).status_code == 200  # 用掉 18 token > 配额
+    assert chat(live.client, auth_bad_key()).status_code == 401  # 未知密钥
 
-    live.client.patch(f'/api/keys/{key["id"]}', json={'disabled': True})
-    assert chat(live.client, key['secret']).status_code == 401
-    live.client.patch(f'/api/keys/{key["id"]}', json={'disabled': False, 'ipAllowlist': ['10.0.0.0/24']})
-    assert chat(live.client, key['secret']).status_code == 403
+    ip_key = new_key(live.client, name='denied-ip', ipAllowlist=['10.0.0.0/24'])
+    blocked = chat(live.client, ip_key['secret'])
+    assert blocked.status_code == 403 and blocked.json()['error']['code'] == 'ip_not_allowed'
 
-    assert len(log_rows(live.client)) == 1  # 401 / 403 都没留下流水
+    exhausted = chat(live.client, key['secret'])
+    assert exhausted.status_code == 429
+    assert exhausted.json()['error']['code'] == 'insufficient_quota'
+
+    rows = log_rows(live.client)
+    assert len(rows) == 4
+    assert [row['statusCode'] for row in rows] == [429, 403, 401, 200]  # 倒序
+    for row in rows[:3]:
+        assert row['protocol'] == 'chat'
+        assert row['model'] == ''
+        assert row['keyId'] is None  # 前置拒绝不归属具体 key
+        assert row['accountId'] is None
+        assert row['promptTokens'] == 0
+        assert row['completionTokens'] == 0
+        assert row['credit'] == 0
+        assert row['clientIp'] == '127.0.0.1'
+    assert [row['errorCode'] for row in rows[:3]] == [
+        'insufficient_quota',
+        'ip_not_allowed',
+        'invalid_api_key',
+    ]
+
     today = live.client.get('/api/stats/overview').json()['today']
-    assert today['logRequests'] == 1
-    assert today['errors'] == 0
+    assert today['requests'] == 4  # 拒绝也计一次请求（usage_daily）
+    assert today['logRequests'] == 4
+    assert today['errors'] == 3
+    assert today['errorRate'] == 0.75
+    assert today['tokens'] == 18  # 只有成功那笔有 token
+
+    # 拒绝不污染模型维度：model 为空，不进 /stats/models
+    models = live.client.get('/api/stats/models').json()['models']
+    assert [(item['model'], item['requests']) for item in models] == [(MODEL, 1)]
+    # 拒绝进入「无密钥」桶（keyId=None），与测试台一致
+    keys_stats = live.client.get('/api/stats/keys').json()['keys']
+    assert [(item['keyId'], item['requests']) for item in keys_stats] == [(None, 3), (key['id'], 1)]
+
+
+def test_no_account_503_is_still_logged_once(live: Live) -> None:
+    """503 无可用账号由 relay 记账，补记逻辑不能重复写第二行。"""
+    key = new_key(live.client, name='no-account')
+    assert chat(live.client, key['secret']).status_code == 503
+
+    rows = log_rows(live.client)
+    assert len(rows) == 1
+    assert rows[0]['statusCode'] == 503
+    assert rows[0]['errorCode'] == 'no_account_available'
+    assert rows[0]['keyId'] == key['id']  # relay 的行带 key，补记的行不带
+
+    today = live.client.get('/api/stats/overview').json()['today']
+    assert today['logRequests'] == 1 and today['errors'] == 1
+
+
+def test_rejection_protocol_follows_endpoint(live: Live) -> None:
+    """protocol 由路径推导：messages（含 count_tokens）/ responses / chat。"""
+    seed_account(live.runtime)
+    key = new_key(live.client, name='paths', modelAllowlist=['kimi-k3'])
+    headers = auth(key['secret'])
+
+    messages_401 = live.client.post(
+        '/v1/messages',
+        headers=auth(auth_bad_key()),
+        json={'model': MODEL, 'max_tokens': 8, 'messages': [{'role': 'user', 'content': 'hi'}]},
+    )
+    assert messages_401.status_code == 401
+
+    responses_403 = live.client.post('/v1/responses', headers=headers, json={'model': MODEL, 'input': 'hi'})
+    assert responses_403.status_code == 403
+    assert responses_403.json()['error']['code'] == 'model_not_allowed'
+
+    count_403 = live.client.post(
+        '/v1/messages/count_tokens',
+        headers=headers,
+        json={'model': MODEL, 'messages': [{'role': 'user', 'content': 'hi'}]},
+    )
+    assert count_403.status_code == 403
+
+    rows = log_rows(live.client)
+    assert [(row['protocol'], row['statusCode'], row['errorCode']) for row in rows] == [
+        ('messages', 403, 'model_not_allowed'),  # count_tokens 记 messages
+        ('responses', 403, 'model_not_allowed'),
+        ('messages', 401, 'invalid_api_key'),
+    ]
+
+
+def test_variant_not_allowed_is_not_duplicated(live: Live) -> None:
+    """`variant_not_allowed` 在 relay.open() 里抛、relay 已记账，补记必须跳过。"""
+    seed_account(live.runtime, uid='u-int-cn', variant='cn')  # 只有 cn 号
+    key = new_key(live.client, name='realm', variantLimit='ai')
+
+    response = chat(live.client, key['secret'])
+    assert response.status_code == 403
+    assert response.json()['error']['code'] == 'variant_not_allowed'
+
+    rows = log_rows(live.client)
+    assert len(rows) == 1  # 只有 relay 那一行
+    assert rows[0]['keyId'] == key['id']  # 补记的行 keyId 恒为 None
+
+
+def test_account_credit_exhaustion_429_is_not_duplicated(live: Live) -> None:
+    """账号积分耗尽也是 429 `insufficient_quota`，但已由 relay 记账，不能补第二行。"""
+    seed_account(live.runtime, uid='u-int-credit')
+    key = new_key(live.client, name='credit')
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(CN_CHAT).mock(
+            return_value=httpx.Response(402, json={'code': 402, 'message': 'insufficient credit'})
+        )
+        response = chat(live.client, key['secret'])
+    assert response.status_code == 429
+    assert response.json()['error']['code'] == 'insufficient_quota'
+
+    rows = log_rows(live.client)
+    assert len(rows) == 1
+    assert rows[0]['statusCode'] == 429
+    assert rows[0]['keyId'] == key['id']  # relay 的行；补记会写成 keyId=None
+
+
+def test_models_auth_failure_is_not_logged(live: Live) -> None:
+    """`/v1/models` 不是生成端点：401 不写流水，避免污染请求统计。"""
+    seed_account(live.runtime)
+    response = live.client.get('/v1/models', headers=auth(auth_bad_key()))
+    assert response.status_code == 401
+    assert log_rows(live.client) == []
+
+
+def test_rejection_log_does_not_store_prompt_or_headers(live: Live) -> None:
+    seed_account(live.runtime)
+    prompt = 'secret-prompt-marker-xyz'
+    response = live.client.post(
+        '/v1/chat/completions',
+        headers={**auth(auth_bad_key()), 'X-Trace-Secret': 'header-marker-abc'},
+        json={'model': MODEL, 'messages': [{'role': 'user', 'content': prompt}]},
+    )
+    assert response.status_code == 401
+
+    dumped = json.dumps(log_rows(live.client), ensure_ascii=False)
+    assert prompt not in dumped  # 没读请求体
+    assert 'header-marker-abc' not in dumped  # 没记 header
+    assert auth_bad_key() not in dumped  # 更不会记密钥明文
+
+
+def test_rejection_log_failure_does_not_change_response(live: Live, monkeypatch) -> None:
+    """写库炸了也只能降级成没有流水，响应必须照旧。"""
+    seed_account(live.runtime)
+
+    def boom(self, entry):  # noqa: ANN001, ARG001
+        raise RuntimeError('disk full')
+
+    monkeypatch.setattr('ofa.gateway.logstore.RequestLogStore.record', boom)
+    response = chat(live.client, auth_bad_key())
+    assert response.status_code == 401
+    assert response.json()['error']['code'] == 'invalid_api_key'
+    assert log_rows(live.client) == []
 
 
 # ── 15. 两套凭据分离：网关密钥不能当管理员 token 用 ──────

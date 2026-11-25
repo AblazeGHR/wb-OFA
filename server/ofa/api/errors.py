@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ..gateway.errors import GatewayError
 from ..security.redact import scrub
 
 log = logging.getLogger(__name__)
@@ -55,8 +56,39 @@ def error_response(
     code: str,
     message: str,
     details: dict[str, Any] | None = None,
+    *,
+    path: str = '',
 ) -> JSONResponse:
+    """统一错误响应。
+
+    `/v1/*` 是 OpenAI 兼容端点，错误体必须是协议原生形状（docs/API_CONTRACT.md §4），
+    因此按路径分流；管理端继续用契约信封。
+    """
+    if path.startswith('/v1'):
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                'error': {
+                    'message': scrub(message),
+                    'type': _openai_type(status_code),
+                    'param': None,
+                    'code': code,
+                }
+            },
+        )
     return JSONResponse(status_code=status_code, content=error_body(code, message, details))
+
+
+def _openai_type(status_code: int) -> str:
+    if status_code == 401:
+        return 'invalid_request_error'
+    if status_code == 403:
+        return 'permission_error'
+    if status_code == 429:
+        return 'rate_limit_error'
+    if status_code >= 500:
+        return 'api_error'
+    return 'invalid_request_error'
 
 
 def install_exception_handlers(app: FastAPI) -> None:
@@ -64,18 +96,25 @@ def install_exception_handlers(app: FastAPI) -> None:
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:  # noqa: ANN202
         return error_response(exc.status_code, exc.code, exc.message, exc.details)
 
+    @app.exception_handler(GatewayError)
+    async def _gateway_error(_: Request, exc: GatewayError) -> JSONResponse:  # noqa: ANN202
+        # `/v1/*` 的错误体是 OpenAI 原生格式（契约要求），不走管理端信封。
+        return JSONResponse(status_code=exc.status_code, content=exc.body(), headers=exc.headers or None)
+
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:  # noqa: ANN202
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:  # noqa: ANN202
         details = {'errors': [{'loc': list(item.get('loc', ())), 'msg': scrub(item.get('msg', ''))} for item in exc.errors()]}
-        return error_response(422, 'invalid_request', '请求参数非法', details)
+        return error_response(422, 'invalid_request', '请求参数非法', details, path=request.url.path)
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:  # noqa: ANN202
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:  # noqa: ANN202
         code = STATUS_CODES.get(exc.status_code, 'internal_error')
         message = exc.detail if isinstance(exc.detail, str) else code
-        return error_response(exc.status_code, code, message)
+        return error_response(exc.status_code, code, message, path=request.url.path)
 
     @app.exception_handler(Exception)
-    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:  # noqa: ANN202
+    async def _unexpected(request: Request, exc: Exception) -> JSONResponse:  # noqa: ANN202
         log.exception('未处理异常：%s', type(exc).__name__)
-        return error_response(500, 'internal_error', f'内部错误：{type(exc).__name__}')
+        return error_response(
+            500, 'internal_error', f'内部错误：{type(exc).__name__}', path=request.url.path
+        )

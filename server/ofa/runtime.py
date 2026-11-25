@@ -11,6 +11,7 @@ from .accounts.login import LoginService
 from .accounts.store import AccountStore
 from .config import Settings
 from .db import Database
+from .gateway.service import GatewayService
 from .jobs import JobService
 from .tencent.auth import AuthClient
 from .tencent.credits import CreditsClient, CreditsService
@@ -25,6 +26,7 @@ class Runtime:
     credits: CreditsService
     jobs: JobService
     login: LoginService
+    gateway: GatewayService
     started_at: float = field(default_factory=time.monotonic)
 
     @classmethod
@@ -38,6 +40,7 @@ class Runtime:
         jobs = JobService(db, settings)
         jobs.recover_stale()
         login = LoginService(db, store, settings, auth)
+        gateway = GatewayService.create(settings, db, store)
         return cls(
             settings=settings,
             db=db,
@@ -46,17 +49,20 @@ class Runtime:
             credits=credits,
             jobs=jobs,
             login=login,
+            gateway=gateway,
         )
 
     def uptime_sec(self) -> int:
         return int(max(0.0, time.monotonic() - self.started_at))
 
     async def aclose(self) -> None:
-        """关闭顺序：任务 → 上游连接 → DB。关闭阶段的异常不向外抛（进程在退出）。"""
+        """关闭顺序：任务 → 网关上游 → 登录上游 → DB。退出期异常不向外抛。"""
         import contextlib
 
         with contextlib.suppress(Exception):
             await self.jobs.shutdown()
+        with contextlib.suppress(Exception):
+            await self.gateway.aclose()
         with contextlib.suppress(Exception):
             await self.auth.aclose()
         self.db.close()

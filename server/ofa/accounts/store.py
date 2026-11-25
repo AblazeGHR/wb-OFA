@@ -95,6 +95,30 @@ class AccountStore:
     def count(self) -> int:
         return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
 
+    def list_gateway_accounts(self) -> list[dict[str, Any]]:
+        """网关选号用的轻量快照：不解密凭据、不含 token。
+
+        返回 dict（而非 sqlite3.Row）以便网关层在锁外/线程间安全传递。
+        `disabled / expired / need_relogin` 也一并返回——过滤是账号池的职责，
+        这样「为什么跳过这个号」可以在池里统一记录成选择原因。
+        """
+        rows = self.db.query(
+            'SELECT id, variant, nickname, uid_masked, status, token_expires_at, credits_remaining'
+            ' FROM accounts ORDER BY created_at ASC, rowid ASC'
+        )
+        return [
+            {
+                'id': row['id'],
+                'variant': row['variant'],
+                'nickname': row['nickname'] or '',
+                'uid_masked': row['uid_masked'] or '',
+                'status': row['status'],
+                'token_expires_at': row['token_expires_at'],
+                'credits_remaining': row['credits_remaining'],
+            }
+            for row in rows
+        ]
+
     # ── 凭据 ─────────────────────────────────────────────
     def get_secrets(self, account_id: str) -> dict[str, Any] | None:
         """解密账号凭据；不存在返回 None。仅内存中出现明文。"""
@@ -113,6 +137,44 @@ class AccountStore:
             ' format = excluded.format, updated_at = excluded.updated_at',
             (account_id, cipher, SECRET_FORMAT, now_iso()),
         )
+
+    def update_tokens(
+        self,
+        account_id: str,
+        *,
+        secrets: dict[str, Any],
+        token_expires_at: str | None = None,
+        expect_refresh_token: str | None = None,
+    ) -> bool:
+        """网关刷新 token 后的原子写回。
+
+        `expect_refresh_token` 非 None 时先比对库里当前的 refreshToken：不一致说明
+        并发请求已经刷新过，本次放弃写回（返回 False），避免用旧快照覆盖新 token。
+        `token_expires_at` 为 None 时**保留原到期时间**（上游偶尔不回 expiresIn，
+        写成 NULL 会让「是否过期」判定漂移）。密文与到期时间在同一事务内落库。
+        """
+        stamp = now_iso()
+        with self.db.write() as conn:
+            row = conn.execute(
+                'SELECT cipher, format FROM account_secrets WHERE account_id = ?', (account_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            if row['format'] != SECRET_FORMAT:
+                raise dpapi.DpapiError(f'未知的凭据格式：{row["format"]}')
+            if expect_refresh_token is not None:
+                current = dpapi.open_json(row['cipher'], account_id)
+                if str(current.get('refresh_token') or '') != expect_refresh_token:
+                    return False
+            self.save_secrets(conn, account_id, secrets)
+            if token_expires_at is None:
+                conn.execute('UPDATE accounts SET updated_at = ? WHERE id = ?', (stamp, account_id))
+            else:
+                conn.execute(
+                    'UPDATE accounts SET token_expires_at = ?, updated_at = ? WHERE id = ?',
+                    (token_expires_at, stamp, account_id),
+                )
+        return True
 
     # ── 写 ───────────────────────────────────────────────
     def upsert_login(

@@ -142,11 +142,12 @@ Base URL：`http://127.0.0.1:7870`
     "keepalive": {"enabled": true,  "times": ["22:00"]},
     "active":    {"enabled": false, "times": ["10:00"]}
   },
-  "credits": {"cacheTtlSec": 60, "staleSec": 300}
+  "credits": {"cacheTtlSec": 60, "staleSec": 300},
+  "autoRotate": {"enabled": false, "strategy": "soonest", "intervalMinutes": 30, "target": "cli"}
 }
 ```
 
-`times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。
+`times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。`autoRotate.strategy` 仅 `soonest|richest`，间隔 5..1440 分钟，`target` 当前仅 `cli`。
 
 ### PUT /api/settings
 
@@ -167,6 +168,13 @@ Base URL：`http://127.0.0.1:7870`
 ```
 
 `limit` 1..500，默认 50；当前只支持账号筛选，无分页游标与 kind 筛选。
+
+### 自动轮换（M2）
+
+- `POST /api/rotate/run-now` → `202 {jobId}`（不受 `enabled` 限制；重复提交 200 同 jobId）
+- `GET /api/rotate/status` → `{enabled,strategy,lastRunAt,lastResult,nextRunAt}`
+
+轮换只作用于 CodeBuddy CLI：积分核对 → CLI 会话检测（运行中则 skipped，不杀进程）→ sidecar 切号 → 记 `checkin_logs(kind=rotate)`。无候选时不写日志，只在 job 结果返回 `no_candidate`。
 
 ## 3. 切换与会话（M2，sidecar）
 

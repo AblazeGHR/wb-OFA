@@ -6,6 +6,7 @@ import {
   formatCreditsAge,
   formatDateTime,
   formatInt,
+  formatJobDone,
   formatJobProgress,
   formatRelative,
   formatUptime,
@@ -96,6 +97,12 @@ describe('formatCreditsAge', () => {
     expect(formatCreditsAge(credits({ error: 'upstream_timeout' }), NOW)).toBe('更新失败 · 12 秒前')
   })
 
+  it('从未成功且带错误时显示更新失败', () => {
+    expect(
+      formatCreditsAge(credits({ error: 'missing_token', updatedAt: null, stale: true }), NOW),
+    ).toBe('更新失败')
+  })
+
   it('从未查询', () => {
     expect(formatCreditsAge(null, NOW)).toBe('未查询')
     expect(formatCreditsAge(credits({ updatedAt: null }), NOW)).toBe('未查询')
@@ -154,6 +161,10 @@ describe('状态与任务文案', () => {
       updatedAt: '2026-11-25T22:00:01+08:00',
     }
     expect(formatJobProgress(job)).toBe('2 / 3')
+    expect(formatJobDone(job, '签到完成')).toBe('签到完成（2 / 3）')
+    expect(formatJobDone({ ...job, total: 0, progress: 0 }, '签到完成')).toBe(
+      '签到完成（没有需要处理的账号）',
+    )
     expect(jobErrorMessage({ ...job, error: { code: 'upstream_timeout', message: '上游超时' } })).toBe(
       '上游超时',
     )

@@ -146,6 +146,16 @@ describe('任务记录页 · 空态与错误态', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 
+  it('401 时展示管理端 token 输入框', async () => {
+    vi.spyOn(api, 'listCheckinLogs').mockRejectedValue(
+      new ApiError(401, 'unauthorized', '管理员 token 无效或缺失'),
+    )
+    renderPage()
+
+    expect(await screen.findByTestId('admin-token-prompt', {}, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.getByTestId('admin-token-input')).toHaveAttribute('type', 'password')
+  })
+
   it('请求失败时显示错误态而不是空态', async () => {
     vi.spyOn(api, 'listCheckinLogs').mockRejectedValue(
       new ApiError(502, 'upstream_error', '上游错误'),

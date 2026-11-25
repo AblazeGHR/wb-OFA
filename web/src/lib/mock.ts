@@ -605,6 +605,7 @@ function normalizeSchedule(raw: unknown): Partial<ScheduleTimes> | string {
       times.push(item)
     }
     const unique = [...new Set(times)].sort((left, right) => left.localeCompare(right))
+    if (unique.length === 0) return 'times 必须是非空数组'
     if (unique.length > MAX_TIMES_PER_SCHEDULE) return `times 最多 ${MAX_TIMES_PER_SCHEDULE} 个`
     result.times = unique
   }
@@ -613,9 +614,15 @@ function normalizeSchedule(raw: unknown): Partial<ScheduleTimes> | string {
   return result
 }
 
-function validateSeconds(value: unknown, field: string): number | string {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 86_400) {
-    return `${field} 必须是 1-86400 的整数秒`
+/** 范围与后端 settings_store 一致：cacheTtlSec 0-3600，staleSec 60-86400。 */
+function validateSeconds(
+  value: unknown,
+  field: string,
+  minimum: number,
+  maximum: number,
+): number | string {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum || value > maximum) {
+    return `${field} 必须在 ${minimum}..${maximum} 之间`
   }
   return value
 }
@@ -666,14 +673,14 @@ function handlePutSettings(body: unknown): MockResult {
       }
     }
     if (creditsPatch.cacheTtlSec !== undefined) {
-      const value = validateSeconds(creditsPatch.cacheTtlSec, 'credits.cacheTtlSec')
+      const value = validateSeconds(creditsPatch.cacheTtlSec, 'credits.cacheTtlSec', 0, 3_600)
       if (typeof value === 'string') {
         return { status: 422, body: errorBody('invalid_request', value) }
       }
       next.credits.cacheTtlSec = value
     }
     if (creditsPatch.staleSec !== undefined) {
-      const value = validateSeconds(creditsPatch.staleSec, 'credits.staleSec')
+      const value = validateSeconds(creditsPatch.staleSec, 'credits.staleSec', 60, 86_400)
       if (typeof value === 'string') {
         return { status: 422, body: errorBody('invalid_request', value) }
       }

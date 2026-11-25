@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useToast } from '../../app/ui/toast'
-import { formatJobProgress, isTerminalJobStatus, jobErrorMessage } from '../../lib/format'
+import { formatJobDone, isTerminalJobStatus, jobErrorMessage } from '../../lib/format'
 import type { Job } from '../../lib/types'
 
 /**
@@ -14,16 +14,16 @@ export function useJobToast(job: Job | null, doneLabel: string): void {
 
   const jobId = job?.id ?? null
   const status = job?.status ?? null
-  const progress = job ? formatJobProgress(job) : ''
+  const doneText = job ? formatJobDone(job, doneLabel) : ''
   const failure = job ? jobErrorMessage(job) : ''
 
   useEffect(() => {
     if (!jobId || !status || !isTerminalJobStatus(status)) return
     if (toastedRef.current === jobId) return
     toastedRef.current = jobId
-    if (status === 'done') toast.push(`${doneLabel}（${progress}）`, 'success')
+    if (status === 'done') toast.push(doneText, 'success')
     else if (status === 'error') toast.push(failure, 'error')
-  }, [jobId, status, progress, failure, doneLabel, toast])
+  }, [jobId, status, doneText, failure, toast])
 }
 
 /** 启动阶段的错误（202 之前被拒）统一提示一次。 */

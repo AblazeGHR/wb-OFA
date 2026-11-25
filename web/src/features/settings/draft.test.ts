@@ -63,18 +63,26 @@ describe('normalizeTimes / addTime / removeTime', () => {
 })
 
 describe('parseSecondsInput', () => {
-  it('接受范围内的整数秒', () => {
+  it('默认按缓存有效期范围（0-3600）校验', () => {
     expect(parseSecondsInput('300')).toEqual({ ok: true, value: 300 })
-    expect(parseSecondsInput('1')).toMatchObject({ ok: true })
+    expect(parseSecondsInput('0')).toEqual({ ok: true, value: 0 })
     expect(parseSecondsInput(String(CACHE_TTL_MAX_SEC))).toMatchObject({ ok: true })
   })
 
   it('拒绝越界与非整数', () => {
-    expect(parseSecondsInput('0')).toMatchObject({ ok: false, message: '不能小于 1 秒' })
+    expect(parseSecondsInput('3601')).toMatchObject({ ok: false, message: '不能大于 3600 秒（24 小时）' })
     expect(parseSecondsInput('86401')).toMatchObject({ ok: false })
     expect(parseSecondsInput('300.5')).toMatchObject({ ok: false })
     expect(parseSecondsInput('abc')).toMatchObject({ ok: false })
     expect(parseSecondsInput('')).toMatchObject({ ok: false, message: '请输入秒数' })
+  })
+
+  it('过期阈值按 60-86400 单独校验（与后端一致）', () => {
+    expect(parseSecondsInput('59', { min: 60, max: 86_400 })).toMatchObject({
+      ok: false,
+      message: '不能小于 60 秒',
+    })
+    expect(parseSecondsInput('60', { min: 60, max: 86_400 })).toMatchObject({ ok: true })
   })
 })
 
@@ -82,13 +90,13 @@ describe('validateSettingsDraft', () => {
   it('开启但没有时刻要拦住', () => {
     const draft = cloneSettings(base)
     draft.scheduler.checkin = { enabled: true, times: [] }
-    expect(validateSettingsDraft(draft)).toEqual(['签到已开启，但还没有设置时刻'])
+    expect(validateSettingsDraft(draft)).toEqual(['签到至少需要 1 个时刻'])
   })
 
-  it('关闭后允许时刻为空', () => {
+  it('后端要求 times 非空：关闭状态下也不允许空数组', () => {
     const draft = cloneSettings(base)
     draft.scheduler.active = { enabled: false, times: [] }
-    expect(validateSettingsDraft(draft)).toEqual([])
+    expect(validateSettingsDraft(draft)).toEqual(['活跃至少需要 1 个时刻'])
   })
 
   it('超过每组 6 个时刻要拦住', () => {
@@ -102,9 +110,9 @@ describe('validateSettingsDraft', () => {
     ])
   })
 
-  it('两段秒数越界要拦住', () => {
+  it('两段秒数越界要拦住（范围与后端一致：0-3600 / 60-86400）', () => {
     const draft = cloneSettings(base)
-    draft.credits = { cacheTtlSec: 0, staleSec: 999_999 }
+    draft.credits = { cacheTtlSec: 3_601, staleSec: 30 }
     const problems = validateSettingsDraft(draft)
     expect(problems).toHaveLength(2)
     expect(problems[0]).toContain('缓存有效期')

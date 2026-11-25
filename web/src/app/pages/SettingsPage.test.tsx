@@ -109,26 +109,33 @@ describe('设置页 · 校验', () => {
     expect(screen.getByTestId('schedule-add-checkin')).toBeDisabled()
   })
 
-  it('开启却没有时刻时阻止保存', async () => {
+  it('最后一个时刻不可移除（后端要求 times 非空）', async () => {
     renderPage()
     await screen.findByTestId('schedule-checkin')
 
-    fireEvent.click(screen.getByLabelText('移除 签到 09:00'))
+    const removeLast = screen.getByLabelText('移除 签到 09:00')
+    expect(removeLast).toBeDisabled()
 
-    expect(await screen.findByTestId('settings-problems')).toHaveTextContent(
-      '签到已开启，但还没有设置时刻',
-    )
-    expect(screen.getByTestId('settings-save')).toBeDisabled()
+    // 加一个时刻后就可以移除其中一个，但仍不能清空
+    await addTime('checkin', '21:00')
+    expect(screen.getByLabelText('移除 签到 09:00')).toBeEnabled()
+    fireEvent.click(screen.getByLabelText('移除 签到 09:00'))
+    expect(screen.getByLabelText('移除 签到 21:00')).toBeDisabled()
   })
 
   it('秒数越界提示范围且不能保存', async () => {
     renderPage()
     const ttl = await screen.findByTestId('settings-cache-ttl')
+    const stale = screen.getByTestId('settings-stale-sec')
 
-    fireEvent.change(ttl, { target: { value: '0' } })
-
-    expect(await screen.findByText('不能小于 1 秒')).toBeInTheDocument()
+    fireEvent.change(ttl, { target: { value: '3601' } })
+    expect(await screen.findByText('不能大于 3600 秒（24 小时）')).toBeInTheDocument()
     expect(screen.getByTestId('settings-save')).toBeDisabled()
+
+    // 过期阈值下限是 60 秒
+    fireEvent.change(ttl, { target: { value: '60' } })
+    fireEvent.change(stale, { target: { value: '30' } })
+    expect(await screen.findByText('不能小于 60 秒')).toBeInTheDocument()
   })
 })
 
@@ -147,6 +154,34 @@ describe('设置页 · 保存失败', () => {
       '保存失败：设置不合法',
     )
     expect(screen.getByTestId('settings-save')).toBeEnabled()
+  })
+})
+
+describe('设置页 · 401', () => {
+  it('缺少管理端 token 时给出输入框，保存后不再回显', async () => {
+    vi.spyOn(api, 'updateSettings').mockRejectedValueOnce(
+      new ApiError(401, 'unauthorized', '管理员 token 无效或缺失'),
+    )
+    renderPage()
+    await screen.findByTestId('schedule-active')
+
+    fireEvent.click(screen.getByTestId('schedule-switch-active'))
+    fireEvent.click(screen.getByTestId('settings-save'))
+
+    expect(await screen.findByTestId('settings-save-error')).toHaveTextContent(
+      '管理员 token 无效或缺失',
+    )
+    expect(screen.getByTestId('admin-token-prompt')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('admin-token-input'), {
+      target: { value: 'e2e-admin-token' },
+    })
+    fireEvent.click(screen.getByTestId('admin-token-save'))
+
+    expect(localStorage.getItem('ofa.adminToken')).toBe('e2e-admin-token')
+    // 输入框提交后清空，界面不出现明文
+    expect(screen.getByTestId('admin-token-input')).toHaveValue('')
+    expect(document.body.textContent ?? '').not.toContain('e2e-admin-token')
   })
 })
 

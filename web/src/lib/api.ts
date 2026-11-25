@@ -19,6 +19,7 @@ import type {
   KeyUpdateRequest,
   KeyUsageResponse,
   LogsResponse,
+  ModelsResponse,
   StatsDailyResponse,
   StatsHourlyResponse,
   StatsKeysResponse,
@@ -363,6 +364,12 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<GatewaySettings> {
     return request<GatewaySettings>('/api/gateway/settings', { method: 'PUT', body: patch, signal })
+  },
+
+  /** GET /api/models?refresh= —— 模型目录（refresh=true 强制探测上游）。 */
+  listModels(params: { refresh?: boolean } = {}, signal?: AbortSignal): Promise<ModelsResponse> {
+    const query = params.refresh ? '?refresh=true' : ''
+    return request<ModelsResponse>(`/api/models${query}`, { signal })
   },
 
   /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */

@@ -8,6 +8,8 @@
 import type {
   GatewaySettings,
   KeyView,
+  ModelItem,
+  ModelsResponse,
   RequestLogEntry,
   StatsDailyPoint,
   StatsWindow,
@@ -20,6 +22,8 @@ export interface MockKeyRecord extends KeyView {
 
 export interface GatewayMockState {
   keys: MockKeyRecord[]
+  models: ModelItem[]
+  modelsProbeFails: boolean
   logs: RequestLogEntry[]
   usage: StatsDailyPoint[]
   settings: GatewaySettings
@@ -28,6 +32,10 @@ export interface GatewayMockState {
 
 export interface GatewayMockOptions {
   keys?: KeyView[]
+  /** 覆盖模型目录；默认含 alias 条目与 multiplier=null。 */
+  models?: ModelItem[]
+  /** 模拟上游目录探测失败：refresh=true 时回退静态清单（source=static）。 */
+  modelsProbeFails?: boolean
   logs?: RequestLogEntry[]
   usage?: StatsDailyPoint[]
   settings?: GatewaySettings
@@ -88,6 +96,49 @@ function invalid(field: string, message: string, value?: unknown): GatewayMockRe
   if (value !== undefined) details.value = String(value).slice(0, 64)
   return { status: 422, body: errorBody('invalid_request', `${field} 非法：${message}`, details) }
 }
+
+const DEFAULT_MODELS: ModelItem[] = [
+  {
+    id: 'hunyuan-large',
+    displayName: '混元 Large',
+    contextWindow: 131_072,
+    maxOutput: 8_192,
+    multiplier: null,
+    capabilities: ['chat', 'stream'],
+    source: 'upstream',
+    observedCreditsPerRequest: 4.2,
+  },
+  {
+    id: 'gpt-4o',
+    displayName: 'gpt-4o → hunyuan-large（别名）',
+    contextWindow: null,
+    maxOutput: null,
+    multiplier: null,
+    capabilities: ['chat', 'stream'],
+    source: 'alias',
+    observedCreditsPerRequest: null,
+  },
+  {
+    id: 'claude-sonnet-4',
+    displayName: 'Claude Sonnet 4',
+    contextWindow: 200_000,
+    maxOutput: 8_192,
+    multiplier: null,
+    capabilities: ['chat', 'stream'],
+    source: 'upstream',
+    observedCreditsPerRequest: null,
+  },
+  {
+    id: 'deepseek-chat',
+    displayName: 'DeepSeek Chat',
+    contextWindow: 65_536,
+    maxOutput: 4_096,
+    multiplier: null,
+    capabilities: ['chat'],
+    source: 'static',
+    observedCreditsPerRequest: 1.5,
+  },
+]
 
 function defaultKeys(): MockKeyRecord[] {
   return [
@@ -213,6 +264,8 @@ export function createGatewayMockState(options: GatewayMockOptions = {}): Gatewa
   }))
   return {
     keys,
+    models: structuredClone(options.models ?? DEFAULT_MODELS),
+    modelsProbeFails: options.modelsProbeFails ?? false,
     logs: structuredClone(options.logs ?? defaultLogs()),
     usage: structuredClone(options.usage ?? defaultUsage()),
     settings: structuredClone(
@@ -792,6 +845,30 @@ function handleGatewaySettings(
   return { status: 200, body: structuredClone(next) }
 }
 
+function handleModels(state: GatewayMockState, url: URL): GatewayMockResult {
+  const refreshRaw = (url.searchParams.get('refresh') ?? '').trim().toLowerCase()
+  const refresh = refreshRaw === 'true' || refreshRaw === '1'
+  if (refresh && state.modelsProbeFails) {
+    const staticModels = state.models.filter((model) => model.source === 'static')
+    return {
+      status: 200,
+      body: {
+        models: staticModels.length > 0 ? staticModels : state.models,
+        fetchedAt: iso(0),
+        source: 'static',
+      } satisfies ModelsResponse,
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      models: state.models,
+      fetchedAt: iso(0),
+      source: refresh ? 'upstream' : 'cache',
+    } satisfies ModelsResponse,
+  }
+}
+
 /** 未命中返回 null，由主 mock 继续走自己的 404。 */
 export function handleGatewayMock(
   state: GatewayMockState,
@@ -807,6 +884,8 @@ export function handleGatewayMock(
   if (path === '/api/logs' && method === 'GET') return handleLogs(state, url)
 
   if (path.startsWith('/api/stats/') && method === 'GET') return handleStats(state, path, url)
+
+  if (path === '/api/models' && method === 'GET') return handleModels(state, url)
 
   if (path === '/api/gateway/settings' && (method === 'GET' || method === 'PUT')) {
     return handleGatewaySettings(state, method, request.body)

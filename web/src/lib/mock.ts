@@ -1,6 +1,7 @@
 import { isTerminalFlowStatus, isTerminalJobStatus } from './format'
 import { MOCK_QR_PNG_DATA_URL } from './mock-qr'
 import { createGatewayMockState, handleGatewayMock, type GatewayMockState } from './mock-gateway'
+import { handlePlaygroundMock, type PlaygroundMockOptions } from './mock-playground'
 import type {
   Account,
   AccountsSnapshot,
@@ -26,6 +27,8 @@ import type {
   SessionsResponse,
   GatewaySettings,
   KeyView,
+  ModelItem,
+  PlaygroundChatRequest,
   RequestLogEntry,
   StatsDailyPoint,
   ScheduleTimes,
@@ -78,6 +81,12 @@ export interface MockOptions {
   gatewayLogs?: RequestLogEntry[]
   gatewayUsage?: StatsDailyPoint[]
   gatewaySettings?: GatewaySettings
+  /** 模拟上游目录探测失败：refresh=true 回退静态清单。 */
+  gatewayModelsProbeFails?: boolean
+  /** 模型目录覆盖。 */
+  gatewayModels?: ModelItem[]
+  /** 测试台的流式行为（分片数、usage/credit 缺失、错误帧）。 */
+  playground?: PlaygroundMockOptions
 }
 
 interface MockJobState {
@@ -114,6 +123,7 @@ interface MockState {
   sessionCounts: { workbuddy: number; ide: number }
   sessionIds: Partial<Record<SessionsClient, string[]>>
   gateway: GatewayMockState
+  playground: PlaygroundMockOptions
   checkinLogs: CheckinLog[]
   nextLogId: number
   /** 最近的请求，供测试断言“只提交改动项”之类的行为。 */
@@ -304,7 +314,10 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
       logs: options.gatewayLogs,
       usage: options.gatewayUsage,
       settings: options.gatewaySettings,
+      models: options.gatewayModels,
+      modelsProbeFails: options.gatewayModelsProbeFails,
     }),
+    playground: options.playground ?? {},
     checkinLogs: logs,
     nextLogId: logs.reduce((max, log) => Math.max(max, log.id), 0),
     requests: [],
@@ -1144,6 +1157,33 @@ function handleRequest(request: MockRequest): MockResult {
   if (gatewayResult) return gatewayResult
 
   return { status: 404, body: errorBody('invalid_request', `mock 未实现 ${method} ${path}`) }
+}
+
+export interface MockPlaygroundStream {
+  status: number
+  events: string[]
+  body?: unknown
+  chunkDelayMs: number
+}
+
+/** 测试台流式 mock：返回 SSE `data:` 负载序列，由 api 层按节奏喂给 UI。 */
+export async function handleMockPlayground(
+  payload: PlaygroundChatRequest,
+  signal?: AbortSignal,
+): Promise<MockPlaygroundStream> {
+  const options = state.playground
+  if (options.latencyMs && options.latencyMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, options.latencyMs))
+  }
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+  state.requests.push({
+    method: 'POST',
+    path: '/api/playground/chat',
+    body: structuredClone(payload),
+  })
+  if (state.requests.length > 50) state.requests.shift()
+  const result = handlePlaygroundMock(state.gateway.models, payload, options)
+  return { ...result, chunkDelayMs: options.chunkDelayMs ?? 12 }
 }
 
 /** api.ts 的唯一出入口；命中 mock 时返回等价于 HTTP 响应的 status/body。 */

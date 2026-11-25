@@ -687,6 +687,113 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> in
     return EXIT_OK
 
 
+# ── Token 统计（只读扫描本机会话）────────────────────────
+def _fmt_int(value: Any) -> str:
+    try:
+        return f'{int(value or 0):,}'
+    except (TypeError, ValueError):
+        return '0'
+
+
+def _token_row(label: str, row: dict[str, Any]) -> str:
+    return (
+        f"{label:<18} total {_fmt_int(row.get('total')):>14}  "
+        f"in {_fmt_int(row.get('input')):>13}  out {_fmt_int(row.get('output')):>12}  "
+        f"cacheR {_fmt_int(row.get('cacheRead')):>12}  cacheW {_fmt_int(row.get('cacheWrite')):>10}  "
+        f"req {_fmt_int(row.get('records')):>7}"
+    )
+
+
+def cmd_tokenstats_overview(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    days = max(1, min(365, int(args.days or 30)))
+    with ApiClient(settings) as api:
+        payload = api.get(f'/api/token-stats/overview?days={days}')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    totals = payload.get('totals') or {}
+    print(
+        f"Token 总览（最近 {payload.get('rangeDays')} 天 · "
+        f"{payload.get('from')} ~ {payload.get('to')}）"
+    )
+    print(f"  {_token_row('合计', totals)}")
+    rate = totals.get('cacheHitRate')
+    print(f"  缓存命中率 {rate * 100:.1f}%" if isinstance(rate, (int, float)) else '  缓存命中率 -')
+    sources = payload.get('sources') or []
+    if sources:
+        print('按来源：')
+        for row in sources:
+            print(f"  {_token_row(str(row.get('key')), row)}")
+    models = payload.get('models') or []
+    if models:
+        print('按模型（前 5）：')
+        for row in models[:5]:
+            print(f"  {_token_row(str(row.get('key')), row)}")
+    projects = payload.get('projects') or []
+    if projects:
+        print('按项目（前 5）：')
+        for row in projects[:5]:
+            print(f"  {_token_row(str(row.get('key')), row)}")
+    scan = payload.get('scan') or {}
+    print(f"文件 {scan.get('files', 0)} 个 · 解析错误 {scan.get('parseErrors', 0)} 行")
+    return EXIT_OK
+
+
+def cmd_tokenstats_refresh(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        accepted = api.post('/api/token-stats/refresh')
+        job_id = str(accepted.get('jobId') or '')
+        if not as_json:
+            print(f"Token 统计刷新任务：{job_id or '(后台执行)'}（等待完成…）")
+        job = _wait_job(api, job_id) if job_id else {}
+    if as_json:
+        _print_json({'job': job} if job else {'job': None, 'mode': 'background'})
+        return EXIT_OK
+    if not job:
+        print('已在后台开始扫描；用 `ofa tokenstats status` 查看进度。')
+        return EXIT_OK
+    if job.get('status') == 'error':
+        error = job.get('error') or {}
+        print(f"任务失败：{error.get('message') or job.get('message')}", file=sys.stderr)
+        return EXIT_ERROR
+    result = job.get('result') or {}
+    print(
+        f"扫描完成：文件 {_fmt_int(result.get('files'))} 个（变更 {_fmt_int(result.get('changed'))}、"
+        f"未变 {_fmt_int(result.get('unchanged'))}、删除 {_fmt_int(result.get('removed'))}）、"
+        f"重复 {_fmt_int(result.get('duplicates'))}、解析错误 {_fmt_int(result.get('parseErrors'))}、"
+        f"耗时 {_fmt_int(result.get('durationMs'))}ms"
+    )
+    return EXIT_OK
+
+
+def cmd_tokenstats_status(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.get('/api/token-stats/status')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    cache = payload.get('cache') or {}
+    last = payload.get('lastScan') or {}
+    print(
+        f"Token 统计：{'就绪' if payload.get('ready') else '未就绪'}"
+        f"{'（扫描中）' if payload.get('scanning') else ''} · "
+        f"文件 {payload.get('files', 0)} 个 · 缓存 "
+        f"{'有' if cache.get('exists') else '无'}（{_fmt_int(cache.get('sizeBytes'))} 字节，"
+        f"龄期 {cache.get('ageSec') if cache.get('ageSec') is not None else '-'}s）"
+    )
+    if last:
+        print(
+            f"上次扫描：{last.get('startedAt')} · 变更 {last.get('changed')} · "
+            f"错误 {last.get('parseErrors')} · {last.get('durationMs')}ms"
+        )
+    if payload.get('lastError'):
+        print(f"最近错误：{payload['lastError']}", file=sys.stderr)
+    for row in payload.get('sources') or []:
+        status = '可用' if row.get('supported') else f"不可用（{row.get('reason') or '-'}）"
+        print(f"  {str(row.get('key')):<16} {status:<28} 文件 {row.get('files', 0)} · 请求 {row.get('records', 0)}")
+    return EXIT_OK
+
+
 # ── 参数解析 ────────────────────────────────────────────
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog='ofa', description='OFA：WorkBuddy / CodeBuddy 本机服务 CLI')
@@ -753,6 +860,13 @@ def build_parser() -> argparse.ArgumentParser:
     rotate_sub.add_parser('status', help='轮换状态与上次结果')
     rotate_sub.add_parser('run-now', help='立即执行一次轮换')
 
+    tokenstats = sub.add_parser('tokenstats', help='本机 Token 统计（只读扫描会话日志）')
+    tokenstats_sub = tokenstats.add_subparsers(dest='tokenstats_command', required=True)
+    overview = tokenstats_sub.add_parser('overview', help='按时间窗口汇总 Token')
+    overview.add_argument('--days', type=int, default=30, help='统计窗口天数（1..365，默认 30）')
+    tokenstats_sub.add_parser('refresh', help='重新扫描本地会话（增量）')
+    tokenstats_sub.add_parser('status', help='扫描状态与数据源可用性')
+
     serve = sub.add_parser('serve', help='启动本地服务')
     serve.add_argument('--host', default=None, help='监听地址（默认 127.0.0.1）')
     serve.add_argument('--port', type=int, default=None, help='监听端口（默认 7870）')
@@ -776,6 +890,9 @@ _HANDLERS = {
     ('sessions', 'copy'): cmd_sessions_copy,
     ('rotate', 'status'): cmd_rotate_status,
     ('rotate', 'run-now'): cmd_rotate_run_now,
+    ('tokenstats', 'overview'): cmd_tokenstats_overview,
+    ('tokenstats', 'refresh'): cmd_tokenstats_refresh,
+    ('tokenstats', 'status'): cmd_tokenstats_status,
     ('serve', None): cmd_serve,
 }
 
@@ -796,6 +913,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         or getattr(args, 'settings_command', None)
         or getattr(args, 'sessions_command', None)
         or getattr(args, 'rotate_command', None)
+        or getattr(args, 'tokenstats_command', None)
     )
     key = (getattr(args, 'command', None), sub_command)
     handler = _HANDLERS.get(key)

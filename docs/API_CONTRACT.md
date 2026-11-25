@@ -131,6 +131,43 @@ Base URL：`http://127.0.0.1:7870`
 
 返回 `{"jobs":[Job]}`；默认最近 20 条。
 
+## 2.5 运营与设置（M2）
+
+### GET /api/settings
+
+```json
+{
+  "scheduler": {
+    "checkin":   {"enabled": true,  "times": ["09:00"]},
+    "keepalive": {"enabled": true,  "times": ["22:00"]},
+    "active":    {"enabled": false, "times": ["10:00"]}
+  },
+  "credits": {"cacheTtlSec": 60, "staleSec": 300}
+}
+```
+
+`times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。
+
+### PUT /api/settings
+
+请求为上述结构的部分补丁（只传要改的段/字段），返回完整结构；非法值 422 `invalid_request`，不落库。
+
+### POST /api/accounts/{id}/checkin
+
+`202 {"jobId":"..."}`；同账号已有任务时 `200` 复用同一 jobId。无请求体。
+
+### POST /api/accounts/checkin
+
+全账号签到，`202 {"jobId":"..."}`，`total` 为账号数；重复提交 `200`。
+
+### GET /api/checkin/logs?accountId=&limit=50
+
+```json
+{"logs":[{"id":1,"accountId":"acc_...","kind":"checkin","status":"ok","message":"","createdAt":"..."}]}
+```
+
+`limit` 1..500，默认 50；当前只支持账号筛选，无分页游标与 kind 筛选。
+
 ## 3. 切换与会话（M2，sidecar）
 
 ### POST /api/switch

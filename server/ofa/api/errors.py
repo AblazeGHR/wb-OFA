@@ -1,4 +1,9 @@
-"""统一错误体与异常处理：`{"error":{"code","message","details"}}`。"""
+"""统一错误体与异常处理：`{"error":{"code","message","details"}}`。
+
+另外承担一件「收尾记账」：`/v1` 的**前置拒绝**（密钥鉴权、IP/模型白名单、配额）
+发生在 `gateway/relay.py` 之前，relay 不会为它们写 `request_logs`；这里补一条最小
+流水，让管理端的日志页与错误率能看见「被拒绝的请求」。
+"""
 from __future__ import annotations
 
 import logging
@@ -9,7 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..gateway.errors import GatewayError, anthropic_body, anthropic_type_for
+from ..gateway.errors import GatewayError, anthropic_body, anthropic_type_for, quota_exhausted
+from ..gateway.logstore import RequestLogEntry
 from ..security.redact import scrub
 
 log = logging.getLogger(__name__)
@@ -101,6 +107,95 @@ def _openai_type(status_code: int) -> str:
     return 'invalid_request_error'
 
 
+# ── /v1 前置拒绝补记（鉴权 / 白名单 / 配额）────────────────
+#: 生成类端点 → protocol（长前缀在前：`/v1/messages/count_tokens` 归 messages）。
+#: `/v1/models` 之类不记：它不是生成请求，记了只会污染日志与用量统计。
+_V1_PROTOCOLS: tuple[tuple[str, str], ...] = (
+    ('/v1/messages/count_tokens', 'messages'),
+    ('/v1/messages', 'messages'),
+    ('/v1/responses', 'responses'),
+    ('/v1/chat/completions', 'chat'),
+)
+
+#: 前置拒绝白名单：status → 允许的 code。
+#: `variant_not_allowed` 是 `relay.open()` 里抛的（此时 relay 已经记账），刻意不列；
+#: relay 记账的 502/503/404/504 与上游 429 同样不在表里，因此一笔请求不会写两行。
+_PREFLIGHT_CODES: dict[int, frozenset[str]] = {
+    401: frozenset({'invalid_api_key'}),
+    403: frozenset({'model_not_allowed', 'ip_not_allowed'}),
+    429: frozenset({'insufficient_quota'}),
+}
+
+#: 「密钥配额耗尽」的规范文案：429 里只有它发生在 relay 之前（账号积分耗尽与它
+#: 同 status 同 code，但已由 relay 记账）。`GatewayError` 没有 `logged` 标记，
+#: 只能按工厂产物的 message 区分；文案若调整，两边同源、这里自动跟随。
+_KEY_QUOTA_MESSAGE = quota_exhausted().message
+
+
+def _protocol_for_path(path: str) -> str:
+    for prefix, protocol in _V1_PROTOCOLS:
+        if path == prefix or path.startswith(prefix + '/'):
+            return protocol
+    return ''
+
+
+def _client_host(request: Request) -> str:
+    client = request.client
+    return '' if client is None else str(client.host or '')
+
+
+def _is_preflight_rejection(exc: GatewayError) -> bool:
+    allowed = _PREFLIGHT_CODES.get(exc.status_code)
+    if not allowed or exc.code not in allowed:
+        return False
+    if exc.status_code == 429:
+        return exc.message == _KEY_QUOTA_MESSAGE
+    return True
+
+
+def _log_preflight_rejection(request: Request, exc: GatewayError) -> None:
+    """把 `/v1` 的前置拒绝补进 `request_logs` 与 `usage_*`（失败不影响响应）。
+
+    只写元数据：`protocol` 由路径推导，`model` 空、`key_id`/`account_id` 空、
+    tokens/credit 为 0、`error_code` 用协议错误码；**不读请求体、不碰 header、
+    不记 prompt**。`RequestLogStore.record` 自身已吞异常，这里再兜一层以防
+    runtime 装配不全。
+    """
+    if not _is_preflight_rejection(exc):
+        return
+    path = request.url.path
+    if not path.startswith('/v1/'):
+        return
+    protocol = _protocol_for_path(path)
+    if not protocol:
+        return
+    runtime = getattr(request.app.state, 'runtime', None)
+    if runtime is None:  # pragma: no cover - 只在装配错误时发生
+        return
+    try:
+        runtime.gateway.logs.record(
+            RequestLogEntry(
+                protocol=protocol,
+                model='',
+                status_code=exc.status_code,
+                key_id=None,
+                account_id=None,
+                prompt_tokens=0,
+                completion_tokens=0,
+                credit=0,
+                client_ip=_client_host(request),
+                error_code=exc.code or '',
+            )
+        )
+    except Exception as error:  # noqa: BLE001 - 记账失败不能改变响应
+        log.warning(
+            '前置拒绝记账失败 protocol=%s status=%s err=%s',
+            protocol,
+            exc.status_code,
+            type(error).__name__,
+        )
+
+
 def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:  # noqa: ANN202
@@ -108,6 +203,8 @@ def install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(GatewayError)
     async def _gateway_error(request: Request, exc: GatewayError) -> JSONResponse:  # noqa: ANN202
+        # 鉴权/白名单/配额这类前置拒绝没经过 relay，先补一条流水（写失败不影响响应）。
+        _log_preflight_rejection(request, exc)
         # `/v1/*` 的错误体是协议原生格式（契约要求），不走管理端信封。
         if request.url.path.startswith('/v1/messages'):
             return JSONResponse(

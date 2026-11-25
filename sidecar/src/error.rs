@@ -25,6 +25,7 @@ pub mod code {
     pub const IO_ERROR: &str = "io_error";
     pub const INTERNAL_ERROR: &str = "internal_error";
     pub const NOT_FOUND: &str = "not_found";
+    pub const UNAUTHORIZED: &str = "unauthorized";
 }
 
 /// sidecar 对外错误。
@@ -49,6 +50,14 @@ impl ApiError {
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = details;
         self
+    }
+
+    pub fn unauthorized() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            code::UNAUTHORIZED,
+            "缺少或错误的 X-OFA-Sidecar-Token",
+        )
     }
 
     pub fn invalid_request(message: impl Into<String>) -> Self {
@@ -106,12 +115,14 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        // 消息里若混入凭据（上游错误串），出口再洗一次。
+        // 出口统一洗两件事：凭据（上游错误串可能带 token）与绝对路径（不泄露路径全名）。
         let body = json!({
             "error": {
                 "code": self.code,
-                "message": logging::redact(&self.message),
-                "details": logging::redact_json(&self.details),
+                "message": crate::security::mask_paths(&logging::redact(&self.message)),
+                "details": crate::security::mask_paths_in_json(
+                    &logging::redact_json(&self.details)
+                ),
             }
         });
         (self.status, Json(body)).into_response()

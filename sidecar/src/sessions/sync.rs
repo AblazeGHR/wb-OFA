@@ -92,8 +92,11 @@ impl SyncRequest {
                 self.client.as_str()
             )));
         }
-        if self.link.source_session_id.trim().is_empty() {
-            return Err(RunError::invalid_request("link.sourceSessionId 不能为空"));
+        crate::security::validate_session_id(&self.link.source_session_id)
+            .map_err(|error| RunError::new(error.code, error.message))?;
+        for copy in &self.link.copies {
+            crate::security::validate_session_id(&copy.session_id)
+                .map_err(|error| RunError::new(error.code, error.message))?;
         }
         if self.target_account_id.trim().is_empty() {
             return Err(RunError::invalid_request("targetAccountId 不能为空"));

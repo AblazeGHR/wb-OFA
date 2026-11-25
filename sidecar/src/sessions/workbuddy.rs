@@ -214,7 +214,8 @@ pub fn list(root: &Path, uid: &str) -> Result<Vec<SessionSummary>, crate::switch
             let Some(id) = id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty()) else {
                 continue;
             };
-            let body = find_body(root, &id);
+            let body = find_body(root, &id)
+                .filter(|path| crate::security::check_inside(root, path).is_ok());
             let workspace = body
                 .as_deref()
                 .and_then(|body| body.parent())
@@ -317,6 +318,9 @@ pub fn copy_one(
             format!("源会话正文缺失（projects/*/{session_id}.jsonl）"),
         ));
     };
+    if let Err(reason) = crate::security::check_inside(source_root, &source_body) {
+        return Err(copy_error("path_out_of_root", reason));
+    }
     let body_text = std::fs::read_to_string(&source_body)
         .map_err(|error| copy_error("session_body_unreadable", format!("读取源正文失败：{error}")))?;
 
@@ -431,6 +435,8 @@ fn write_body(
         }
     };
     std::fs::create_dir_all(&parent).map_err(|error| format!("目标工作区目录创建失败：{error}"))?;
+    crate::security::check_inside(target_root, &parent)
+        .map_err(|reason| format!("目标工作区越界：{reason}"))?;
     let dest = parent.join(format!("{new_id}.jsonl"));
     let tmp = parent.join(format!(
         "{new_id}.jsonl.tmp-{}",
@@ -576,6 +582,7 @@ fn read_content(root: &Path, uid: &str, session_id: &str) -> Result<Content, Syn
     let body = find_body(root, session_id).ok_or_else(|| {
         SyncError::Lookup(super::LookupError::NotFound)
     })?;
+    crate::security::check_inside(root, &body).map_err(SyncError::failed)?;
     let text = std::fs::read_to_string(&body)
         .map_err(|error| SyncError::io(format!("读取会话正文失败（{}）：{error}", body.display())))?;
     let lines: Vec<String> = text

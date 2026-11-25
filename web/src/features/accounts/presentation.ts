@@ -30,9 +30,14 @@ function expireAtMs(expireAt: string | null | undefined): number | null {
   return Number.isNaN(value) ? null : value
 }
 
-/** 后端给了 status 就照用；没给时按 7 天窗口从 expireAt 推导。 */
+/** 字符串枚举才可信；数字状态码（0/3 等）不映射，避免把正常包误判成已过期。 */
+function normalizedPackageStatus(value: CreditPackage['status']): string {
+  return value === null || value === undefined ? '' : String(value).toLowerCase()
+}
+
+/** 后端给了可识别的字符串 status 就照用；否则按 7 天窗口从 expireAt 推导。 */
 export function packageExpiryState(pkg: CreditPackage, nowMs: number): PackageExpiryState {
-  const status = pkg.status?.toLowerCase()
+  const status = normalizedPackageStatus(pkg.status)
   if (status === 'expired' || status === 'depleted') return 'expired'
   if (status === 'expiring' || status === 'expiring_soon') return 'expiring'
   const expireAt = expireAtMs(pkg.expireAt)

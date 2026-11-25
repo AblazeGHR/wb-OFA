@@ -27,8 +27,11 @@ export interface CreditPackage {
   capacity: number
   expireAt: string | null
   label: string
-  /** active / expiring / expired；缺失时前端按 expireAt 自行判断。 */
-  status?: string | null
+  /**
+   * 后端可能给字符串枚举，也可能给数字状态码（真实数据里出现过 0/3）。
+   * 只有明确等于 expired/expiring 的字符串才参与判定，其余一律按 expireAt 推导。
+   */
+  status?: string | number | null
 }
 
 /** 积分快照；契约允许 `credits` 整体为 null（从未查询）。 */

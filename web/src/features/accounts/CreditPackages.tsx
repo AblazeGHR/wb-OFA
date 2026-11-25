@@ -24,7 +24,7 @@ export function CreditPackageRow({
 }) {
   const state = packageExpiryState(pkg, nowMs)
   const percent = packagePercent(pkg)
-  const label = pkg.label?.trim() || '积分包'
+  const label = typeof pkg.label === 'string' ? pkg.label.trim() || '积分包' : '积分包'
   const expiry = expiryLabel(pkg, nowMs)
 
   return (

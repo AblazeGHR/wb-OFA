@@ -1,0 +1,166 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import AccountsPage from './AccountsPage'
+import { ToastProvider } from '../ui/toast'
+import { resetMock, mockAccounts } from '../../lib/mock'
+
+function renderAccountsPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <AccountsPage />
+      </ToastProvider>
+    </QueryClientProvider>,
+  )
+  return { queryClient }
+}
+
+beforeEach(() => {
+  resetMock({ enabled: true, latencyMs: 0, pollIntervalMs: 30 })
+})
+
+describe('账号页 · 空态', () => {
+  it('没有账号时给出引导与禁用的批量刷新', async () => {
+    resetMock({ enabled: true, latencyMs: 0, accounts: [] })
+    renderAccountsPage()
+
+    expect(await screen.findByTestId('accounts-empty')).toBeInTheDocument()
+    expect(screen.getByText('还没有账号')).toBeInTheDocument()
+    expect(screen.getByTestId('refresh-all')).toBeDisabled()
+    expect(screen.getByTestId('add-account')).toBeEnabled()
+  })
+})
+
+describe('账号页 · 有数据', () => {
+  it('卡片展示昵称、版本、状态、积分与数据时间', async () => {
+    renderAccountsPage()
+
+    const fresh = await screen.findByTestId('account-card-acc_mock_cn_01')
+    expect(within(fresh).getByText('Ablaze')).toBeInTheDocument()
+    expect(within(fresh).getByText('国内版')).toBeInTheDocument()
+    expect(within(fresh).getByText('正常')).toBeInTheDocument()
+    expect(within(fresh).getByText('1,234 / 2,000')).toBeInTheDocument()
+    expect(within(fresh).getByText(/秒前|刚刚/)).toBeInTheDocument()
+  })
+
+  it('stale 积分显示已过期，未查询积分的账号显示未签到', async () => {
+    renderAccountsPage()
+
+    const stale = await screen.findByTestId('account-card-acc_mock_ai_01')
+    expect(within(stale).getByText(/已过期/)).toBeInTheDocument()
+
+    const relogin = screen.getByTestId('account-card-acc_mock_cn_02')
+    expect(within(relogin).getByText('需重新登录')).toBeInTheDocument()
+    expect(within(relogin).getByText('未签到')).toBeInTheDocument()
+    expect(within(relogin).getByText('未查询')).toBeInTheDocument()
+  })
+
+  it('可以切换到表格视图', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByLabelText('表格视图'))
+
+    expect(await screen.findByRole('table', { name: '账号列表' })).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^account-row-/)).toHaveLength(3)
+  })
+
+  it('刷新全部积分立即显示任务进度', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByTestId('refresh-all'))
+
+    const progressbar = await screen.findByRole('progressbar', { name: '积分刷新进度' })
+    expect(progressbar).toHaveAttribute('aria-valuemax', '3')
+    expect(progressbar).toHaveAttribute('aria-valuemin', '0')
+  })
+
+  it('刷新任务完成后账号列表回源，数据时间回到刚刚', async () => {
+    // 单账号让任务只要两轮轮询，测试更快
+    const [onlyAccount] = mockAccounts()
+    resetMock({ enabled: true, latencyMs: 0, accounts: [onlyAccount] })
+    renderAccountsPage()
+
+    const card = await screen.findByTestId(`account-card-${onlyAccount.id}`)
+    expect(within(card).getByText(/秒前|刚刚/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('refresh-all'))
+
+    await waitFor(
+      () => {
+        const refreshed = screen.getByTestId(`account-card-${onlyAccount.id}`)
+        expect(within(refreshed).getByText('刚刚')).toBeInTheDocument()
+      },
+      { timeout: 6_000 },
+    )
+    expect(screen.getByText('1 / 1')).toBeInTheDocument()
+  })
+})
+
+describe('账号页 · 大列表', () => {
+  it('超过 100 行时启用虚拟滚动，不渲染全部行', async () => {
+    // jsdom 里元素 clientHeight 恒为 0，虚拟化会算出 0 行；给滚动容器一个可见高度
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1000)
+
+    const [template] = mockAccounts()
+    const many = Array.from({ length: 120 }, (_, index) => ({
+      ...template,
+      id: `acc_bulk_${index}`,
+      nickname: `Bulk ${index}`,
+      uidMasked: `u***${1000 + index}`,
+    }))
+    resetMock({ enabled: true, latencyMs: 0, accounts: many })
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_bulk_0')
+    fireEvent.click(screen.getByLabelText('表格视图'))
+
+    await screen.findByRole('table', { name: '账号列表' })
+    await waitFor(
+      () => expect(screen.queryAllByTestId(/^account-row-/).length).toBeGreaterThan(0),
+      { timeout: 3_000 },
+    )
+    const rows = screen.getAllByTestId(/^account-row-/)
+    expect(rows.length).toBeLessThan(120)
+  })
+})
+
+describe('账号页 · 删除', () => {
+  it('删除需要二次确认，确认后卡片消失', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByLabelText('删除 Ablaze'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/即将删除/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('delete-confirm'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('account-card-acc_mock_cn_01')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('account-card-acc_mock_ai_01')).toBeInTheDocument()
+  })
+
+  it('取消删除时账号保留', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByLabelText('删除 Ablaze'))
+    await screen.findByRole('dialog')
+
+    fireEvent.click(screen.getByTestId('delete-cancel'))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('account-card-acc_mock_cn_01')).toBeInTheDocument()
+  })
+})

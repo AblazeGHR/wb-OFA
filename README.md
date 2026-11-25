@@ -13,3 +13,20 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 - [数据库 Schema](docs/DB_SCHEMA.md)
 
 开发状态：M1（账号登录与账号库）进行中。
+
+## 前端开发（web/）
+
+React 19 + Vite + TypeScript + Tailwind 4 + TanStack Query / Router，包管理 pnpm。
+
+```bash
+cd web
+pnpm install
+VITE_MOCK=1 pnpm dev   # 无后端，用内置契约样例跑通账号页与扫码登录
+pnpm dev               # 有后端：/api、/v1 由 vite 代理到 127.0.0.1:7870
+pnpm build             # 产物 web/dist，由主服务同源托管
+pnpm test              # vitest + @testing-library/react
+```
+
+- `VITE_MOCK=1` 时 `src/lib/mock.ts` 接管全部 `/api` 请求（3 个样例账号、登录流程状态推进、积分刷新任务），不需要先启动 FastAPI。
+- 界面不展示任何 token；账号信息只有 `nickname` / `uidMasked`。
+

@@ -1,0 +1,174 @@
+import type { AccountStatus, Credits, Job, LoginFlowStatus, Variant } from './types'
+
+const PLACEHOLDER = '—'
+
+/** 千分位整数；null 用占位符，避免 UI 出现 NaN。 */
+export function formatInt(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return PLACEHOLDER
+  const sign = value < 0 ? '-' : ''
+  const digits = Math.abs(Math.trunc(value)).toString()
+  return sign + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+/** `1,234 / 2,000`；缺失时退化为可用的一半。 */
+export function formatCredits(credits: Credits | null): string {
+  if (!credits) return PLACEHOLDER
+  const remaining = formatInt(credits.remaining)
+  if (credits.capacity === null || credits.capacity === undefined) return remaining
+  return `${remaining} / ${formatInt(credits.capacity)}`
+}
+
+/** 积分百分比，用于进度条宽度；数据不全时返回 0。 */
+export function creditsPercent(credits: Credits | null): number {
+  if (!credits || credits.remaining === null || !credits.capacity) return 0
+  const ratio = (credits.remaining / credits.capacity) * 100
+  if (!Number.isFinite(ratio)) return 0
+  return Math.max(0, Math.min(100, ratio))
+}
+
+function pad(value: number): string {
+  return value.toString().padStart(2, '0')
+}
+
+function toDate(iso: string | null | undefined): Date | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+/** `MM-DD HH:mm`（本地时区），用于绝对时间列。 */
+export function formatDateTime(iso: string | null | undefined): string {
+  const date = toDate(iso)
+  if (!date) return PLACEHOLDER
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** `YYYY-MM-DD HH:mm`，用于到期等需要年份的场景。 */
+export function formatFullDateTime(iso: string | null | undefined): string {
+  const date = toDate(iso)
+  if (!date) return PLACEHOLDER
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * 相对时间：`12 秒前` / `3 分钟前` / `2 小时前` / `5 天前`。
+ * `nowMs` 由调用方传入（共享时钟），保证列表内所有行同一时刻。
+ */
+export function formatRelative(iso: string | null | undefined, nowMs: number): string {
+  const date = toDate(iso)
+  if (!date) return PLACEHOLDER
+  const diffSec = Math.floor((nowMs - date.getTime()) / 1000)
+  if (diffSec < 0) return '刚刚'
+  if (diffSec < 5) return '刚刚'
+  if (diffSec < 60) return `${diffSec} 秒前`
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} 分钟前`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return `${diffHour} 小时前`
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 30) return `${diffDay} 天前`
+  const diffMonth = Math.floor(diffDay / 30)
+  if (diffMonth < 12) return `${diffMonth} 个月前`
+  return `${Math.floor(diffMonth / 12)} 年前`
+}
+
+/**
+ * 积分数据的“数据时间”文案。
+ *
+ * 约定：`stale=true` 时先说“已过期”，再补充相对时间；从未查询返回“未查询”。
+ */
+export function formatCreditsAge(credits: Credits | null, nowMs: number): string {
+  if (!credits) return '未查询'
+  if (!credits.updatedAt) return credits.stale ? '已过期' : '未查询'
+  const relative = formatRelative(credits.updatedAt, nowMs)
+  if (credits.stale) return `已过期 · ${relative}`
+  if (credits.error) return `更新失败 · ${relative}`
+  return relative
+}
+
+/** 二维码剩余有效时间：`4:32`，已过期返回 `0:00`。 */
+export function formatCountdown(expiresAt: string | null | undefined, nowMs: number): string {
+  const date = toDate(expiresAt)
+  if (!date) return '0:00'
+  const remainSec = Math.max(0, Math.floor((date.getTime() - nowMs) / 1000))
+  return `${Math.floor(remainSec / 60)}:${pad(remainSec % 60)}`
+}
+
+export function isExpiredAt(expiresAt: string | null | undefined, nowMs: number): boolean {
+  const date = toDate(expiresAt)
+  if (!date) return false
+  return date.getTime() <= nowMs
+}
+
+/** 服务运行时长：`3 小时 12 分`。 */
+export function formatUptime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return PLACEHOLDER
+  const total = Math.floor(seconds)
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
+}
+
+export function variantLabel(variant: Variant): string {
+  return variant === 'cn' ? '国内版' : '国际版'
+}
+
+export function statusLabel(status: AccountStatus): string {
+  switch (status) {
+    case 'active':
+      return '正常'
+    case 'expired':
+      return '已过期'
+    case 'need_relogin':
+      return '需重新登录'
+    case 'disabled':
+      return '已禁用'
+    default:
+      return status
+  }
+}
+
+export function flowStatusLabel(status: LoginFlowStatus): string {
+  switch (status) {
+    case 'pending':
+      return '等待扫码'
+    case 'scanned':
+      return '已扫码，待确认'
+    case 'confirmed':
+      return '已确认'
+    case 'expired':
+      return '二维码已过期'
+    case 'error':
+      return '登录失败'
+    case 'cancelled':
+      return '已取消'
+    default:
+      return status
+  }
+}
+
+/** 任务进度文案：`2 / 3`。 */
+export function formatJobProgress(job: Job): string {
+  const total = job.total > 0 ? job.total : 0
+  return total > 0 ? `${Math.min(job.progress, total)} / ${total}` : `${job.progress}`
+}
+
+/** 任务错误文案；兼容结构化 error 与纯文本。 */
+export function jobErrorMessage(job: Job): string {
+  if (!job.error) return job.message || '任务失败'
+  if (typeof job.error === 'string') return job.error
+  return job.error.message || job.error.code
+}
+
+export function isTerminalJobStatus(status: Job['status']): boolean {
+  return status === 'done' || status === 'error' || status === 'cancelled'
+}
+
+export function isTerminalFlowStatus(status: LoginFlowStatus): boolean {
+  return (
+    status === 'confirmed' || status === 'expired' || status === 'error' || status === 'cancelled'
+  )
+}

@@ -50,6 +50,28 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Open  # 启动
   同级的 `workbuddy-switch` 工作树；来源与同步方式见 [NOTICE.md](NOTICE.md)、
   `sidecar/vendor/wb-switch-core/VENDOR.md`。
 
+## 全局 CLI
+
+把 `ofa` 注册到 PATH（默认落到已在 PATH 的 `D:\node_npm\node_global`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-cli.ps1
+```
+
+之后在任意目录可用：
+
+```powershell
+ofa serve                 # 启动服务（等价于 start.ps1 的核心步骤）
+ofa status                # 查看服务与账号库
+ofa accounts list --json
+ofa switch cli <accountId>
+ofa tokenstats overview --days 7
+ofa --help
+```
+
+卸载注册：`scripts\install-cli.ps1 -Uninstall`。shim 会优先使用 `server\.venv` 与
+`dist\sidecar\ofa-sidecar.exe`，仓库移动后重跑一次安装脚本即可。
+
 ## 前端开发（web/）
 
 React 19 + Vite + TypeScript + Tailwind 4 + TanStack Query / Router，包管理 pnpm。

@@ -178,7 +178,7 @@ describe('设置页 · 401', () => {
     })
     fireEvent.click(screen.getByTestId('admin-token-save'))
 
-    expect(localStorage.getItem('ofa.adminToken')).toBe('e2e-admin-token')
+    expect(sessionStorage.getItem('ofa.adminToken')).toBe('e2e-admin-token')
     // 输入框提交后清空，界面不出现明文
     expect(screen.getByTestId('admin-token-input')).toHaveValue('')
     expect(document.body.textContent ?? '').not.toContain('e2e-admin-token')

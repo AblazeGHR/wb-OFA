@@ -4,6 +4,7 @@ import {
   IconChat,
   IconCpu,
   IconKey,
+  IconLink,
   IconLogs,
   IconPlay,
   IconMonitor,
@@ -46,6 +47,18 @@ export const NAV_ITEMS: NavItem[] = [
     label: '会话',
     icon: IconChat,
     summary: '会话浏览与跨账号复制',
+  },
+  {
+    to: '/session-links',
+    label: '关联会话',
+    icon: IconLink,
+    summary: '复制会话的关联组与同步',
+  },
+  {
+    to: '/token-stats',
+    label: 'Token 统计',
+    icon: IconStats,
+    summary: '本机会话 token 用量（只读扫描）',
   },
   {
     to: '/models',

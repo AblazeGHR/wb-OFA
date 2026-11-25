@@ -42,7 +42,19 @@ Base URL：`http://127.0.0.1:7870`
     "soonestExpireAt": "2026-12-03T00:00:00+08:00",
     "updatedAt": "2026-11-25T21:59:00+08:00",
     "stale": false,
-    "error": null
+    "error": null,
+    "packages": [
+      {
+        "remaining": 661.61,
+        "capacity": 1000,
+        "expireAt": "2026-11-28T13:18:49+08:00",
+        "label": "版本基础用量",
+        "status": 0,
+        "used": 338.39,
+        "expiringSoon": true,
+        "expired": false
+      }
+    ]
   },
   "lastCheckinAt": "2026-11-25T09:00:00+08:00",
   "createdAt": "2026-11-20T10:00:00+08:00",

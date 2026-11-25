@@ -263,3 +263,12 @@ CREATE TABLE session_link_copies (
   PRIMARY KEY (link_id, account_id)
 );
 ```
+
+## v3：积分包明细
+
+```sql
+ALTER TABLE accounts ADD COLUMN credits_packages_json TEXT;
+```
+
+存 `[{remaining,capacity,expireAt,label,status}]`（最多 100 条，只保留 remaining>0）；
+`used/expiringSoon/expired` 在读取时计算，不入库。

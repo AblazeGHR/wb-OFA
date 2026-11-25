@@ -205,14 +205,20 @@ Base URL：`http://127.0.0.1:7870`
 
 OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放”。错误体保持协议原生格式。
 
-管理侧：
+管理侧（均需管理端鉴权；响应永不包含 key_hash 或明文，创建/轮换除外）：
 
-- `GET/POST/DELETE /api/keys`，`POST /api/keys/{id}/rotate`
-- `GET /api/logs?limit=&cursor=&keyId=&model=&status=`
-- `GET /api/stats/overview|daily|hourly|models|keys`
-- `GET /api/models`（上游模型目录 + 积分倍率）
-- `POST /api/playground/chat`（管理员测试台）
-- `GET/PUT /api/settings`
+- `GET /api/keys?limit=50` → `{keys:[{id,name,prefix,variantLimit,expiresAt,maxIps,ipAllowlist,modelAllowlist,tokenQuota,tokensUsed,remainingQuota,disabled,ipCount,createdAt,lastUsedAt}], snapshotAt}`
+- `POST /api/keys` → `201 {key: KeyView, secret: "sk-ofa-..."}`（明文只此一次）
+- `GET /api/keys/{id}` / `DELETE /api/keys/{id}`
+- `POST /api/keys/{id}/rotate` → `{key: KeyView, secret}`（旧明文立即失效）
+- `GET /api/logs?limit=50&cursor=&keyId=&model=&status=&protocol=` → `{logs:[{id,ts,keyId,keyName,keyPrefix,accountId,protocol,model,statusCode,firstTokenMs,totalMs,promptTokens,completionTokens,credit,cacheHit,clientIp,errorCode}], nextCursor}`；`status` 支持 `401` 或 `4xx` 区间
+- `GET /api/stats/overview` → `{today,last7Days,generatedAt}`，每窗口含 `requests,tokensIn,tokensOut,tokens,credits,logRequests,errors,errorRate,firstTokenMs{p50,p95,max,count}`
+- `GET /api/stats/daily?days=14` / `hourly?hours=24` → `{days|hours:[{day|hour,requests,tokensIn,tokensOut,tokens,credits}], from,to}`
+- `GET /api/stats/models` / `GET /api/stats/keys`
+- `GET /api/models?refresh=false` → `{models:[{id,displayName,contextWindow,maxOutput,capabilities,multiplier:null,observedCreditsPerRequest,source}], source, fetchedAt}`
+- `POST /api/playground/chat` → 与 `/v1/chat/completions` 同 body，管理员本地调试；不建 key、不计配额
+
+`multiplier` 无真源时恒为 `null`，只提供实测 `observedCreditsPerRequest`，不编造。
 
 ## 5. CLI（与 REST 同能力）
 

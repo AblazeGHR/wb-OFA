@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import accounts as accounts_api
 from .api import auth as auth_api
 from .api import checkin as checkin_api
+from .api import gateway_admin
 from .api import health as health_api
 from .api import jobs as jobs_api
 from .api import settings as settings_api
@@ -58,6 +59,9 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(jobs_api.router, prefix='/api', dependencies=guarded)
     app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
     app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
+
+    # 网关管理面（密钥/日志/统计/模型/测试台）：独立模块，统一挂 /api + 管理端鉴权。
+    app.include_router(gateway_admin.router, prefix='/api', dependencies=guarded)
 
     # `/v1/*` 用网关密钥鉴权（每个端点自己依赖 `require_api_key`），
     # 与管理端 `OFA_ADMIN_TOKEN` 是两套凭据（docs/ARCHITECTURE.md §6）。

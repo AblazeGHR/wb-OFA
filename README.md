@@ -14,6 +14,18 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 
 开发状态：M1（账号登录与账号库）进行中。
 
+## 构建与运行（自包含）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1      # 产出 dist\
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Open  # 启动
+```
+
+- 构建、启动/停止、数据目录、升级、卸载、端口与安全：见 [README-RUN.md](README-RUN.md)。
+- Rust 依赖 `wb-switch-core`（MIT）已 vendor 进 `sidecar/vendor`，构建与运行都不再需要
+  同级的 `workbuddy-switch` 工作树；来源与同步方式见 [NOTICE.md](NOTICE.md)、
+  `sidecar/vendor/wb-switch-core/VENDOR.md`。
+
 ## 前端开发（web/）
 
 React 19 + Vite + TypeScript + Tailwind 4 + TanStack Query / Router，包管理 pnpm。

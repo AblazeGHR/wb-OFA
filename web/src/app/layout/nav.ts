@@ -17,8 +17,6 @@ import {
 export interface NavItem {
   to: string
   label: string
-  /** 尚未开工的里程碑标记，只在导航上占位。 */
-  milestone?: 'M3'
   icon: ComponentType<SVGProps<SVGSVGElement> & { className?: string }>
   /** 占位页文案 */
   summary: string

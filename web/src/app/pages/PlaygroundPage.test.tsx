@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PlaygroundPage from './PlaygroundPage'
 import { ToastProvider } from '../ui/toast'
 import { mockRequests, resetMock } from '../../lib/mock'
+import { api } from '../../lib/api'
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
@@ -29,6 +30,10 @@ async function sendMessage(text: string) {
 
 beforeEach(() => {
   resetMock({ enabled: true, latencyMs: 0 })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('测试台 · 流式输出', () => {
@@ -186,5 +191,16 @@ describe('测试台 · 多轮与参数', () => {
     await sendMessage('hi')
 
     expect(await screen.findByTestId('playground-error')).toHaveTextContent('先选择模型')
+  })
+})
+
+describe('测试台 · 模型加载态', () => {
+  it('加载中显示 loading，而不是“没有可用模型”', async () => {
+    vi.spyOn(api, 'listModels').mockReturnValue(new Promise(() => {}))
+    renderPage()
+
+    const select = await screen.findByTestId('playground-model')
+    expect(select).toHaveTextContent('模型加载中')
+    expect(select.textContent).not.toContain('没有可用模型')
   })
 })

@@ -194,7 +194,11 @@ export default function PlaygroundPage() {
             data-testid="playground-model"
             className={`mt-1 block w-full ${FIELD_CLASSES}`}
           >
-            {models.length === 0 ? <option value="">（没有可用模型）</option> : null}
+            {modelsQuery.isPending ? (
+              <option value="">模型加载中…</option>
+            ) : models.length === 0 ? (
+              <option value="">（没有可用模型）</option>
+            ) : null}
             {models.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.id}

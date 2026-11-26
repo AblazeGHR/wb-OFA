@@ -210,7 +210,6 @@ const LOG_SEEDS: LogSeed[] = [
   { kind: 'active', status: 'ok', message: '活跃任务完成' },
   { kind: 'keepalive', status: 'ok', message: '保活检查通过' },
   { kind: 'checkin', status: 'already', message: '今日已签到' },
-  { kind: 'travel', status: 'ok', message: '出行任务完成' },
   { kind: 'keepalive', status: 'skipped', message: '未到调度时间' },
   { kind: 'active', status: 'failed', message: '上游超时，稍后重试' },
   { kind: 'checkin', status: 'ok', message: '签到成功 +5 积分' },

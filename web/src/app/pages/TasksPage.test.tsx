@@ -22,7 +22,7 @@ function renderPage() {
   return { queryClient }
 }
 
-const KINDS: CheckinKind[] = ['checkin', 'active', 'keepalive', 'travel']
+const KINDS: CheckinKind[] = ['checkin', 'active', 'keepalive']
 
 /** id 越大越新；与后端一致按 id 倒序返回。 */
 function makeLogs(count: number, accountId = 'acc_mock_cn_01'): CheckinLog[] {
@@ -55,9 +55,9 @@ describe('任务记录页 · 列表', () => {
     expect(rows).toHaveLength(6)
     expect(within(rows[0]).getByText('记录 6')).toBeInTheDocument()
     expect(within(rows[0]).getByText('Ablaze')).toBeInTheDocument()
-    // id 6 的类型是 active，id 5 才是签到
-    expect(within(rows[0]).getByText('活跃')).toBeInTheDocument()
-    expect(within(rows[1]).getByText('签到')).toBeInTheDocument()
+    // 三类轮转：id 6 是保活，id 5 是活跃
+    expect(within(rows[0]).getByText('保活')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('活跃')).toBeInTheDocument()
   })
 
   it('默认请求最近 50 条，且不带契约里不存在的参数', async () => {

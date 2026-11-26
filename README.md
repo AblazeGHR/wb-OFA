@@ -15,6 +15,7 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 ## 当前能力（P0 + P1）
 
 - **账号**：国内/国际版扫码登录、独立账号库、DPAPI 加密凭据、实时积分与积分包到期、签到/活跃/保活、自动轮换（CLI）。
+- **非目标**：旅行/抽奖/红包未实现（产品范围外），界面不提供相关入口。
 - **切号**：WorkBuddy、CodeBuddy IDE、CodeBuddy CLI、VS Code 插件、JetBrains 插件五端；`all` 扇出与部分失败聚合。
 - **会话**：三端会话枚举/详情/复制（新 id、源不变）、关联组持久化、增量同步（append/conflict/overwrite）。
 - **网关**：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`count_tokens`、`/v1/models`；账号池选号/冷却/粘性、401 刷新、真流式透传。

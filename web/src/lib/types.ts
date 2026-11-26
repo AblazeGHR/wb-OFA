@@ -196,8 +196,8 @@ export type SettingsPatch = {
   autoRotate?: Partial<AutoRotateSettings>
 }
 
-/** 任务日志类型；travel 来自 DB schema 的 checkin_logs.kind。 */
-export type CheckinKind = 'checkin' | 'travel' | 'active' | 'keepalive'
+/** 任务日志类型；旅行/抽奖/红包不在产品目标内，UI 不再提供。 */
+export type CheckinKind = 'checkin' | 'active' | 'keepalive'
 
 export type CheckinLogStatus = 'ok' | 'already' | 'failed' | 'skipped'
 

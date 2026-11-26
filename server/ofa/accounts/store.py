@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from ..config import Settings
@@ -126,8 +126,35 @@ class AccountStore:
     def get_row(self, account_id: str) -> Any:
         return self.db.query_one(f'SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE id = ?', (account_id,))
 
+    def uid_index(self) -> dict[tuple[str, str], str]:
+        """`(variant, uid_hash) → account_id`：给客户端探测回映射用。
+
+        只读；不解密凭据。同一 uid 在同一 variant 下唯一（唯一键保证）。
+        """
+        rows = self.db.query('SELECT id, variant, uid_hash FROM accounts')
+        return {(row['variant'], row['uid_hash']): row['id'] for row in rows}
+
     def count(self) -> int:
         return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
+
+    def find_id_by_uid(self, variant: str, uid: str) -> str | None:
+        """按 (variant, uid) 查账号 id（导入判重；不落明文 uid）。"""
+        if not uid:
+            return None
+        row = self.db.query_one(
+            'SELECT id FROM accounts WHERE variant = ? AND uid_hash = ?',
+            (variant, uid_hash(variant, uid)),
+        )
+        return None if row is None else str(row['id'])
+
+    def rename(self, account_id: str, nickname: str) -> bool:
+        """改昵称（只动 nickname/updated_at）；账号不存在返回 False。"""
+        with self.db.write() as conn:
+            cursor = conn.execute(
+                'UPDATE accounts SET nickname = ?, updated_at = ? WHERE id = ?',
+                (nickname, now_iso(), account_id),
+            )
+            return cursor.rowcount > 0
 
     def list_gateway_accounts(self) -> list[dict[str, Any]]:
         """网关选号用的轻量快照：不解密凭据、不含 token。
@@ -319,6 +346,81 @@ class AccountStore:
                         ' VALUES (?, ?, ?, ?, ?, ?)',
                         (account_id, delta, int(previous), int(remaining_value), reason or source, stamp),
                     )
+
+    def credit_history(
+        self,
+        account_id: str,
+        *,
+        days: int = 30,
+        limit: int = 1000,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """积分历史：事件 + 快照 + 今日/本周/本月消耗汇总（只读）。
+
+        时间窗口用 ISO 字符串比较（应用写入的时间都带同一本地时区偏移）。
+        `limit` 上限 1000，避免一次拉爆大账号的历史。
+        """
+        moment = now or datetime.now().astimezone()
+        limit = max(1, min(int(limit), 1000))
+        cutoff = (moment - timedelta(days=max(1, int(days)))).isoformat(timespec='seconds')
+        events = self.db.query(
+            'SELECT created_at, delta, reason, after FROM credit_events'
+            ' WHERE account_id = ? AND created_at >= ?'
+            ' ORDER BY created_at DESC, id DESC LIMIT ?',
+            (account_id, cutoff, limit),
+        )
+        snapshots = self.db.query(
+            'SELECT fetched_at, remaining, capacity FROM credit_snapshots'
+            ' WHERE account_id = ? AND fetched_at >= ?'
+            ' ORDER BY fetched_at DESC, id DESC LIMIT ?',
+            (account_id, cutoff, limit),
+        )
+        today_start = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_start = today_start - timedelta(days=today_start.weekday())
+        month_start = today_start.replace(day=1)
+        # 周一可能落在上个月：取最早边界，避免 WHERE 把本周事件提前排除
+        window_start = min(month_start, week_start)
+        sums = self.db.query_one(
+            'SELECT'
+            ' COALESCE(SUM(CASE WHEN created_at >= ? AND delta < 0 THEN -delta ELSE 0 END), 0)'
+            '   AS today_used,'
+            ' COALESCE(SUM(CASE WHEN created_at >= ? AND delta < 0 THEN -delta ELSE 0 END), 0)'
+            '   AS week_used,'
+            ' COALESCE(SUM(CASE WHEN created_at >= ? AND delta < 0 THEN -delta ELSE 0 END), 0)'
+            '   AS month_used'
+            ' FROM credit_events WHERE account_id = ? AND created_at >= ?',
+            (
+                today_start.isoformat(timespec='seconds'),
+                week_start.isoformat(timespec='seconds'),
+                month_start.isoformat(timespec='seconds'),
+                account_id,
+                window_start.isoformat(timespec='seconds'),
+            ),
+        )
+        return {
+            'events': [
+                {
+                    'at': row['created_at'],
+                    'delta': int(row['delta']),
+                    'reason': row['reason'] or '',
+                    'remaining': row['after'],
+                }
+                for row in events
+            ],
+            'snapshots': [
+                {
+                    'at': row['fetched_at'],
+                    'remaining': row['remaining'],
+                    'capacity': row['capacity'],
+                }
+                for row in snapshots
+            ],
+            'summary': {
+                'todayUsed': int(sums['today_used'] or 0) if sums else 0,
+                'weekUsed': int(sums['week_used'] or 0) if sums else 0,
+                'monthUsed': int(sums['month_used'] or 0) if sums else 0,
+            },
+        }
 
     def save_credits_error(self, account_id: str, message: str) -> None:
         """查询失败：**保留旧值**，只写 credits_error（契约要求「失败保留旧值」）。"""

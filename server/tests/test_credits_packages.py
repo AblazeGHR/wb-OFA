@@ -116,7 +116,7 @@ def test_build_packages_skips_non_dict_items() -> None:
 def test_accounts_table_has_credits_packages_column(runtime) -> None:
     columns = {row['name'] for row in runtime.db.query('PRAGMA table_info(accounts)')}
     assert 'credits_packages_json' in columns
-    assert runtime.db.schema_version() == 3
+    assert runtime.db.schema_version() >= 3
 
 
 def test_save_credits_persists_whitelisted_packages(runtime, seed_account) -> None:

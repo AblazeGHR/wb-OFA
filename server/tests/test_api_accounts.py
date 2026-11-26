@@ -146,3 +146,39 @@ async def test_static_mount_when_dist_exists(make_app, settings) -> None:
         response = await client.get('/')
     assert response.status_code == 200
     assert 'ofa-web' in response.text
+
+
+async def test_rename_account_trims_and_audits(client, runtime, seed_account) -> None:
+    account = seed_account()
+    response = await client.patch(
+        f"/api/accounts/{account['id']}", json={'nickname': '  新昵称  '}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body['nickname'] == '新昵称'
+    assert body['id'] == account['id']
+    row = runtime.db.query_one(
+        "SELECT detail_json FROM audit_logs WHERE action = 'account.rename' AND target = ?",
+        (account['id'],),
+    )
+    assert row is not None and '新昵称' in (row['detail_json'] or '')
+
+
+async def test_rename_account_validation(client, seed_account) -> None:
+    account = seed_account()
+    for nickname in ('', '   ', 'x' * 41):
+        response = await client.patch(
+            f"/api/accounts/{account['id']}", json={'nickname': nickname}
+        )
+        assert response.status_code == 422
+        assert response.json()['error']['code'] == 'invalid_request'
+
+    ok = await client.patch(f"/api/accounts/{account['id']}", json={'nickname': 'x' * 40})
+    assert ok.status_code == 200
+    assert len(ok.json()['nickname']) == 40
+
+
+async def test_rename_missing_account_returns_404(client) -> None:
+    response = await client.patch('/api/accounts/acc_missing', json={'nickname': 'x'})
+    assert response.status_code == 404
+    assert response.json()['error']['code'] == 'account_not_found'

@@ -235,7 +235,7 @@ CREATE TABLE schema_version (
 );
 ```
 
-初始版本 `1`。迁移脚本放 `server/ofa/migrations/`，按编号执行，事务内失败回滚。
+当前版本 `4`（v2 会话关联、v3 积分包明细、v4 调度运行留痕）。迁移脚本放 `server/ofa/migrations/`，按编号执行，事务内失败回滚。
 
 ## v2：会话关联
 
@@ -272,3 +272,22 @@ ALTER TABLE accounts ADD COLUMN credits_packages_json TEXT;
 
 存 `[{remaining,capacity,expireAt,label,status}]`（最多 100 条，只保留 remaining>0）；
 `used/expiringSoon/expired` 在读取时计算，不入库。
+
+
+## v4：调度运行留痕
+
+```sql
+CREATE TABLE scheduler_runs (
+  task        TEXT NOT NULL,               -- checkin | keepalive | active
+  slot_date   TEXT NOT NULL,               -- YYYY-MM-DD（本地时区）
+  slot_time   TEXT NOT NULL,               -- HH:MM
+  status      TEXT NOT NULL DEFAULT 'running', -- running|retrying|done|failed|skipped
+  attempts    INTEGER NOT NULL DEFAULT 0,  -- 已使用的重试次数（最多 3）
+  last_error  TEXT,
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (task, slot_date, slot_time)
+);
+```
+
+启动时只补「最近一个未完成槽」（6 小时内），更早的标 `skipped`；运行失败按
+5/10/20 分钟退避重试，成功后 `done`，3 次重试仍失败则 `failed`。

@@ -7,7 +7,7 @@ import time
 import pytest
 
 from ofa.ids import iso_after
-from ofa.tencent.checkin import ActivityResult, CheckinResult, GrowthState
+from ofa.tencent.checkin import ActivityResult, CheckinResult, CheckinStatus, GrowthState
 
 FAR_FUTURE = iso_after(30 * 86400)
 TERMINAL = {'done', 'error', 'cancelled'}
@@ -26,6 +26,11 @@ async def wait_job(client, job_id: str, timeout: float = 5.0) -> dict:
 
 def stub_actions(monkeypatch, runtime, *, checkin=None, report=None, growth=None):
     if checkin is not None:
+        # 签到前置状态查询默认失败 → 仍走 POST（测试不发真实网络请求）
+        async def failing_status(variant, secrets):
+            return CheckinStatus(False, message='状态查询失败')
+
+        monkeypatch.setattr(runtime.checkin.client, 'checkin_status', failing_status)
         monkeypatch.setattr(runtime.checkin.client, 'daily_checkin', checkin)
     if report is not None:
         monkeypatch.setattr(runtime.checkin.client, 'report_activity', report)

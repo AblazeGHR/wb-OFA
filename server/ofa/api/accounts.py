@@ -7,11 +7,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from ..ids import now_iso
-from ..models import Account, AccountsResponse, DeleteAccountResponse, JobAccepted
+from ..models import (
+    Account,
+    AccountRenameRequest,
+    AccountsImportRequest,
+    AccountsResponse,
+    DeleteAccountResponse,
+    JobAccepted,
+)
+from ..accounts.transfer import MAX_IMPORT_ACCOUNTS, AccountTransferService
 from ..runtime import Runtime
 from .deps import get_runtime
 from .errors import ApiError
@@ -75,12 +83,79 @@ async def refresh_all_credits(runtime: Runtime = Depends(get_runtime)) -> JSONRe
     return JSONResponse(status_code=202 if created else 200, content={'jobId': job_id})
 
 
+@router.get('/export')
+def export_accounts(
+    includeSecrets: bool = False,  # noqa: N803 - 契约字段名
+    confirm: bool = False,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """导出账号。默认仅元数据；带 secrets 必须 `confirm=true`（等同明文密码）。"""
+    if includeSecrets and not confirm:
+        raise ApiError(
+            400,
+            'confirm_required',
+            '导出 secrets 等同明文密码，必须同时传 confirm=true；仅限本机保存',
+        )
+    return AccountTransferService(runtime.store).export_accounts(include_secrets=includeSecrets)
+
+
+@router.post('/import')
+def import_accounts(
+    payload: AccountsImportRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """导入账号（默认 dry-run）。apply 时走 upsert_login，单次最多 500 条。"""
+    if len(payload.accounts) > MAX_IMPORT_ACCOUNTS:
+        raise ApiError(
+            422,
+            'invalid_request',
+            f'单次最多导入 {MAX_IMPORT_ACCOUNTS} 个账号（收到 {len(payload.accounts)}）',
+        )
+    return AccountTransferService(runtime.store).import_accounts(
+        payload.accounts,
+        dry_run=payload.dryRun,
+        overwrite=payload.overwrite,
+    )
+
+
 @router.get('/{account_id}', response_model=Account)
 def get_account(account_id: str, runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]:
     account = runtime.store.get_public(account_id)
     if account is None:
         raise ApiError(404, 'account_not_found', '账号不存在')
     return account
+
+
+@router.patch('/{account_id}', response_model=Account)
+def rename_account(
+    account_id: str,
+    payload: AccountRenameRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """改昵称：1..40 字符（去首尾空白），写库并留 audit。"""
+    nickname = payload.nickname.strip()
+    if not 1 <= len(nickname) <= 40:
+        raise ApiError(422, 'invalid_request', '昵称长度必须在 1..40 个字符之间（去空白后）')
+    if not runtime.store.rename(account_id, nickname):
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    runtime.store.audit('account.rename', target=account_id, detail={'nickname': nickname})
+    account = runtime.store.get_public(account_id)
+    if account is None:  # pragma: no cover - rename 成功即存在
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    return account
+
+
+@router.get('/{account_id}/credits/history')
+def credit_history(
+    account_id: str,
+    days: int = Query(default=30, ge=1, le=3650),
+    limit: int = Query(default=1000, ge=1, le=1000),
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """积分历史（credits 事件/快照 + 今日/本周/本月消耗）。"""
+    if runtime.store.get_row(account_id) is None:
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    return runtime.store.credit_history(account_id, days=days, limit=limit)
 
 
 @router.delete('/{account_id}', response_model=DeleteAccountResponse)

@@ -113,6 +113,18 @@ class DeleteAccountResponse(BaseModel):
     id: str
 
 
+class AccountRenameRequest(BaseModel):
+    nickname: str
+
+
+class AccountsImportRequest(BaseModel):
+    """导入请求：`dryRun` 默认 true；单次最多 500 条（在路由里校验）。"""
+
+    accounts: list[Any] = Field(default_factory=list)
+    dryRun: bool = True
+    overwrite: bool = False
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str

@@ -222,7 +222,10 @@ class CheckinClient:
             for path in realm.billing_paths(variant, kind):
                 try:
                     response = await self.auth.request(
-                        'GET', f'{realm.billing_base(variant)}{path}', headers=headers
+                        'POST',
+                        f'{realm.billing_base(variant)}{path}',
+                        json={},
+                        headers=headers,
                     )
                 except UpstreamError as exc:
                     return CheckinStatus(False, message=exc.message)

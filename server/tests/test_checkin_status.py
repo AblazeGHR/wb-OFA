@@ -21,7 +21,7 @@ SECRETS = {
 async def test_status_reads_activity_endpoint(settings) -> None:
     client = CheckinClient(settings)
     with respx.mock(assert_all_called=False) as mock:
-        route = mock.get(ACTIVITY).mock(
+        route = mock.post(ACTIVITY).mock(
             return_value=httpx.Response(
                 200,
                 json={'code': 0, 'data': {'today_checked_in': True, 'streak': {'days': 3}}},
@@ -37,8 +37,8 @@ async def test_status_reads_activity_endpoint(settings) -> None:
 async def test_status_falls_back_to_legacy_path_on_404(settings) -> None:
     client = CheckinClient(settings)
     with respx.mock(assert_all_called=False) as mock:
-        first = mock.get(ACTIVITY).mock(return_value=httpx.Response(404))
-        second = mock.get(STATUS).mock(
+        first = mock.post(ACTIVITY).mock(return_value=httpx.Response(404))
+        second = mock.post(STATUS).mock(
             return_value=httpx.Response(200, json={'code': 0, 'data': {'todayCheckedIn': 1}})
         )
         result = await client.checkin_status('cn', SECRETS)
@@ -51,7 +51,7 @@ async def test_status_falls_back_to_legacy_path_on_404(settings) -> None:
 async def test_status_ai_is_unsupported_without_request(settings) -> None:
     client = CheckinClient(settings)
     with respx.mock(assert_all_called=False) as mock:
-        route = mock.get(ACTIVITY).mock(return_value=httpx.Response(200, json={'code': 0}))
+        route = mock.post(ACTIVITY).mock(return_value=httpx.Response(200, json={'code': 0}))
         result = await client.checkin_status('ai', SECRETS)
     assert result.ok is True
     assert result.supported is False
@@ -62,7 +62,7 @@ async def test_status_ai_is_unsupported_without_request(settings) -> None:
 async def test_status_failure_is_structured(settings) -> None:
     client = CheckinClient(settings)
     with respx.mock(assert_all_called=False) as mock:
-        mock.get(ACTIVITY).mock(
+        mock.post(ACTIVITY).mock(
             return_value=httpx.Response(200, json={'code': 10085, 'msg': 'risk control'})
         )
         result = await client.checkin_status('cn', SECRETS)

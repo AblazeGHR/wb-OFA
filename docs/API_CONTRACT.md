@@ -87,9 +87,53 @@ Base URL：`http://127.0.0.1:7870`
 
 返回单个 Account；不存在 404 `account_not_found`。
 
+### PATCH /api/accounts/{id}
+
+请求 `{"nickname": "新昵称"}`；去首尾空白后必须为 1..40 个字符，非法 422 `invalid_request`。
+成功返回 Account，并写一条 `account.rename` 审计。
+
 ### DELETE /api/accounts/{id}
 
 删除账号与其加密凭据；正在执行的任务返回 409 `account_busy`。
+
+### GET /api/accounts/export?includeSecrets=false&confirm=false
+
+```json
+{"version": 1, "exportedAt": "...", "accounts": [{"variant": "cn", "uid": "u-...", "nickname": "...", "tokenExpiresAt": null, "secrets": {"access_token": "...", "refresh_token": "..."}}]}
+```
+
+- 默认只导元数据，不含 `secrets`；
+- `includeSecrets=true` 必须同时 `confirm=true`，否则 400 `confirm_required`；
+- **带 secrets 的导出等同明文密码**：只允许保存在本机，禁止上传/共享；
+- 凭据不可解密或缺少 uid 的账号会被跳过（服务日志只记原因，不记 token）。
+
+### POST /api/accounts/import
+
+请求：
+
+```json
+{"accounts": [{"variant": "cn", "uid": "u-...", "nickname": "...", "tokenExpiresAt": null, "secrets": {"access_token": "..."}}], "dryRun": true, "overwrite": false}
+```
+
+- `dryRun` 默认 `true`（只预检不写库）；`overwrite=false` 时已存在账号返回 `skip`；
+- 单次最多 500 个账号，超出 422 `invalid_request`；
+- apply 走 `upsert_login`（写入加密凭据）；无 `secrets`/`accessToken` 的条目为 `invalid`
+  （仅元数据导出不能用于恢复账号）；
+- 响应 `{dryRun, overwrite, results:[{index,variant,uidMasked,status,reason,accountId}], summary:{create,update,skip,invalid}}`，
+  `status ∈ create|update|skip|invalid`；不返回 token。
+
+### GET /api/accounts/{id}/credits/history?days=30&limit=1000
+
+```json
+{
+  "events": [{"at": "...", "delta": -10, "reason": "checkin", "remaining": 90}],
+  "snapshots": [{"at": "...", "remaining": 90, "capacity": 200}],
+  "summary": {"todayUsed": 10, "weekUsed": 30, "monthUsed": 60}
+}
+```
+
+只读 `credit_events` / `credit_snapshots`；`days` 1..3650，`limit` 1..1000（默认 1000），
+按时间倒序。`*Used` 只统计负 delta（消耗），窗口分别为今日 00:00、本周一 00:00、本月 1 日 00:00。
 
 ### POST /api/auth/login/start
 
@@ -226,8 +270,13 @@ Base URL：`http://127.0.0.1:7870`
 返回各客户端探测结果：
 
 ```json
-{"clients":[{"target":"workbuddy","installed":true,"running":false,"accountId":"acc_...","version":"5.5.3"}]}
+{"clients":[{"target":"workbuddy","installed":true,"running":false,"accountId":"acc_...","accountIds":["acc_..."],"version":"5.5.3"}]}
 ```
+
+新 sidecar 会在每个 client 上带 `accounts:[{variant,uidHash}]`（`uidHash=sha256("{variant}:{uid}")`）。
+主服务用账号库的 `uid_hash` 映射成本地 account id，输出 `accountIds`（去重、按 sidecar 顺序），
+`accountId` 取第一个匹配、无匹配为 `null`；**`uidHash` 与 `accounts` 绝不透传给浏览器**。
+旧 sidecar 没有 `accounts` 字段时保持原样（不添加 `accountIds`）。
 
 ### 会话（M2）
 
@@ -262,6 +311,7 @@ OpenAI/Anthropic 兼容；流式必须真正透传，不做“先缓冲再回放
 - `GET /api/logs?limit=50&cursor=&keyId=&model=&status=&protocol=` → `{logs:[{id,ts,keyId,keyName,keyPrefix,accountId,protocol,model,statusCode,firstTokenMs,totalMs,promptTokens,completionTokens,credit,cacheHit,clientIp,errorCode}], nextCursor}`；`status` 支持 `401` 或 `4xx` 区间
 - `GET /api/stats/overview` → `{today,last7Days,generatedAt}`，每窗口含 `requests,tokensIn,tokensOut,tokens,credits,logRequests,errors,errorRate,firstTokenMs{p50,p95,max,count}`
 - `GET /api/stats/daily?days=14` / `hourly?hours=24` → `{days|hours:[{day|hour,requests,tokensIn,tokensOut,tokens,credits}], from,to}`
+- `GET /api/gateway/settings` → `{modelAliases:{...}, logRetentionDays, limits:{maxAliases, logRetentionDays:{min,max}}}`；`PUT /api/gateway/settings` 接受部分补丁（只这两个键），非法值 422，变更写审计
 - `GET /api/stats/models` / `GET /api/stats/keys`
 - `GET /api/models?refresh=false` → `{models:[{id,displayName,contextWindow,maxOutput,capabilities,multiplier:null,observedCreditsPerRequest,source}], source, fetchedAt}`
 - `POST /api/playground/chat` → 与 `/v1/chat/completions` 同 body，管理员本地调试；不建 key、不计配额
@@ -297,7 +347,13 @@ ofa status
 ofa accounts list [--json]
 ofa accounts login --variant cn|ai [--no-open]
 ofa accounts remove <id>
+ofa accounts rename <id> <name>
 ofa accounts credits <id|all>
+ofa accounts checkin [<id>|all]          # 仅签到；活跃上报只在调度器内部（默认关闭）
+ofa accounts export --out <path> [--with-secrets --confirm]
+ofa accounts import --file <path> [--apply]
+ofa keys list|create --name <name>|delete <id>
+ofa gateway status
 ofa switch <target> <accountId> [--copy-sessions] [--no-restart]
 ofa clients
 ofa keys list|create|delete

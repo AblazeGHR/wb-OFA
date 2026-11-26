@@ -253,6 +253,25 @@ export function IconCopy(props: IconProps) {
 }
 
 
+export function IconMenu(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    </Svg>
+  )
+}
+
+/** Token 统计：叠放硬币，与网关统计的柱状图标区分。 */
+export function IconToken(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="6.5" rx="7" ry="3" />
+      <path d="M5 6.5v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5" />
+      <path d="M5 11.5v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5" />
+    </Svg>
+  )
+}
+
 export function IconSparkle(props: IconProps) {
   return (
     <Svg {...props}>

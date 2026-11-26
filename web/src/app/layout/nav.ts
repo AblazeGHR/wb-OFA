@@ -11,6 +11,7 @@ import {
   IconSettings,
   IconStats,
   IconTasks,
+  IconToken,
 } from '../ui/icons'
 
 export interface NavItem {
@@ -57,7 +58,7 @@ export const NAV_ITEMS: NavItem[] = [
   {
     to: '/token-stats',
     label: 'Token 统计',
-    icon: IconStats,
+    icon: IconToken,
     summary: '本机会话 token 用量（只读扫描）',
   },
   {

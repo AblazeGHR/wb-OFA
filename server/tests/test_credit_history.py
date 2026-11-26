@@ -1,7 +1,7 @@
 """积分历史：事件/快照窗口过滤、排序、limit 上限与消耗汇总。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from ofa.ids import iso_after, now_iso
 

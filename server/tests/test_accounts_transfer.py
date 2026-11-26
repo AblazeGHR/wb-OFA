@@ -1,8 +1,6 @@
 """账号导入/导出：默认元数据、secrets 确认门、dry-run、overwrite、上限与脱敏。"""
 from __future__ import annotations
 
-import httpx
-
 from ofa.ids import iso_after
 
 

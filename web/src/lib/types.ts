@@ -820,7 +820,8 @@ export interface RateLimitAccount {
 
 /** GET /api/rate-limits —— 本机网关日志聚合出的模型限额。 */
 export interface RateLimitsResponse {
-  scannedAt: number
+  /** ISO 8601 时间戳（后端契约）。 */
+  scannedAt: string
   source: string
   accounts: RateLimitAccount[]
 }

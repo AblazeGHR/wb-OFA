@@ -142,7 +142,7 @@ interface MockState {
   clients: ClientProbe[]
   sidecarDown: boolean
   rateLimits: RateLimitAccount[]
-  rateLimitScannedAt: number
+  rateLimitScannedAt: string
   switchRestartRequired: boolean
   sessions: Map<string, SessionSummary[]>
   sessionCounts: { workbuddy: number; ide: number; vscode: number }
@@ -418,7 +418,7 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     clients: structuredClone(options.clients ?? defaultClients()),
     sidecarDown: options.sidecarDown ?? false,
     rateLimits: structuredClone(options.rateLimits ?? defaultRateLimits()),
-    rateLimitScannedAt: nowMs(),
+    rateLimitScannedAt: nowIso(),
     switchRestartRequired: options.switchRestartRequired ?? false,
     sessions: new Map(),
     sessionCounts: {

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from ..ids import now_iso
@@ -143,6 +143,19 @@ def rename_account(
     if account is None:  # pragma: no cover - rename 成功即存在
         raise ApiError(404, 'account_not_found', '账号不存在')
     return account
+
+
+@router.get('/{account_id}/credits/history')
+def credit_history(
+    account_id: str,
+    days: int = Query(default=30, ge=1, le=3650),
+    limit: int = Query(default=1000, ge=1, le=1000),
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """积分历史（credits 事件/快照 + 今日/本周/本月消耗）。"""
+    if runtime.store.get_row(account_id) is None:
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    return runtime.store.credit_history(account_id, days=days, limit=limit)
 
 
 @router.delete('/{account_id}', response_model=DeleteAccountResponse)

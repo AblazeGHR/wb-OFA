@@ -90,3 +90,67 @@ describe('Token 统计页 · 状态与概览', () => {
     expect(screen.getByTestId('token-refresh')).toBeDisabled()
   })
 })
+
+describe('Token 统计页 · 来源与模型筛选', () => {
+  it('来源筛选只过滤会话列表并标注 bySource', async () => {
+    renderPage()
+    await screen.findByTestId('token-sessions')
+
+    await waitFor(() => {
+      const select = screen.getByTestId('token-source-filter') as HTMLSelectElement
+      expect(select.options.length).toBeGreaterThan(1)
+    })
+
+    const before = screen.getAllByTestId(/^token-session-/).length
+    fireEvent.change(screen.getByTestId('token-source-filter'), {
+      target: { value: 'workbuddy-cn' },
+    })
+
+    await waitFor(() => {
+      const rows = screen.getAllByTestId(/^token-session-/)
+      expect(rows.length).toBeLessThan(before)
+      expect(rows.length).toBe(8)
+    })
+    expect(screen.getByText(/按窗口内 bySource 汇总/)).toBeInTheDocument()
+    expect(screen.getByTestId('token-clear-filter')).toBeInTheDocument()
+  })
+
+  it('模型 Top 筛选只保留选中的模型并标注 byModel', async () => {
+    renderPage()
+    await screen.findByTestId('token-sessions')
+
+    await waitFor(() => {
+      const select = screen.getByTestId('token-model-filter') as HTMLSelectElement
+      expect(select.options.length).toBeGreaterThan(1)
+    })
+
+    fireEvent.change(screen.getByTestId('token-model-filter'), {
+      target: { value: 'claude-sonnet-4' },
+    })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('token-model-claude-sonnet-4')).toBeInTheDocument(),
+    )
+    expect(screen.queryByTestId('token-model-gpt-5-codex')).not.toBeInTheDocument()
+    expect(screen.getByText(/按窗口内 byModel 汇总/)).toBeInTheDocument()
+  })
+
+  it('清除筛选恢复全部会话与模型', async () => {
+    renderPage()
+    await screen.findByTestId('token-sessions')
+    await waitFor(() => {
+      const select = screen.getByTestId('token-source-filter') as HTMLSelectElement
+      expect(select.options.length).toBeGreaterThan(1)
+    })
+
+    fireEvent.change(screen.getByTestId('token-source-filter'), {
+      target: { value: 'workbuddy-cn' },
+    })
+    await waitFor(() => expect(screen.getAllByTestId(/^token-session-/)).toHaveLength(8))
+
+    fireEvent.click(screen.getByTestId('token-clear-filter'))
+
+    await waitFor(() => expect(screen.getAllByTestId(/^token-session-/).length).toBeGreaterThan(8))
+    expect(screen.queryByTestId('token-clear-filter')).not.toBeInTheDocument()
+  })
+})

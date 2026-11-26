@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { describeError, isUnauthorized } from '../../lib/api'
 import { useNow } from '../../lib/clock'
 import { formatDateTime, formatRelative } from '../../lib/format'
@@ -10,6 +10,8 @@ import { IconAlert, IconRefresh, IconStats } from '../ui/icons'
 import { useJobPolling } from '../../features/jobs/useJobPolling'
 import { isTerminalJobStatus } from '../../lib/format'
 import {
+  aggregateByModel,
+  aggregateBySource,
   cacheAgeLabel,
   formatHitRate,
   formatTokenCount,
@@ -45,6 +47,8 @@ function Metric({ label, value, hint }: { label: string; value: string; hint?: s
 /** 本机 Token 统计：只读扫描结果、扫描状态与手动刷新（202 + job 轮询）。 */
 export default function TokenStatsPage() {
   const [days, setDays] = useState<number>(30)
+  const [sourceFilter, setSourceFilter] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
   const now = useNow()
   const toast = useToast()
 
@@ -74,6 +78,36 @@ export default function TokenStatsPage() {
   const error = status.error ?? overview.error ?? daily.error ?? sessions.error ?? projects.error
   const isError = status.isError || overview.isError || daily.isError || sessions.isError || projects.isError
   const unauthorized = isUnauthorized(error)
+
+  // 来源/模型筛选只重算展示，不新增请求：bySource/byModel 来自已有的 daily 数据。
+  const filteredTotals = useMemo(() => {
+    const rows = daily.data?.days
+    if (!rows || rows.length === 0) return null
+    if (sourceFilter) return aggregateBySource(rows, sourceFilter)
+    if (modelFilter) return aggregateByModel(rows, modelFilter)
+    return null
+  }, [daily.data, sourceFilter, modelFilter])
+
+  const displayTotals = filteredTotals ?? totals
+  const modelRows = modelFilter
+    ? (overview.data?.models ?? []).filter((row) => row.key === modelFilter)
+    : (overview.data?.models ?? [])
+  const sessionRows = sourceFilter
+    ? (sessions.data?.sessions ?? []).filter((row) => row.source === sourceFilter)
+    : (sessions.data?.sessions ?? [])
+  const trendRows = daily.data?.days ?? []
+  const trendPoints = trendRows.map((row) => {
+    const counts = sourceFilter
+      ? row.bySource?.[sourceFilter]
+      : modelFilter
+        ? row.byModel?.[modelFilter]
+        : row
+    return {
+      label: row.date.slice(5),
+      requests: counts?.records ?? 0,
+      tokens: counts?.total ?? 0,
+    }
+  })
 
   const start = () => {
     refresh.mutate(undefined, {
@@ -137,6 +171,69 @@ export default function TokenStatsPage() {
             重新扫描
           </Button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2" data-testid="token-filters">
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          来源
+          <select
+            value={sourceFilter}
+            onChange={(event) => {
+              setSourceFilter(event.target.value)
+              setModelFilter('')
+            }}
+            aria-label="筛选来源"
+            data-testid="token-source-filter"
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <option value="">全部来源</option>
+            {(overview.data?.sources ?? []).map((source) => (
+              <option key={source.key} value={source.key}>
+                {tokenSourceLabel(source.key)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          模型 Top
+          <select
+            value={modelFilter}
+            onChange={(event) => {
+              setModelFilter(event.target.value)
+              setSourceFilter('')
+            }}
+            aria-label="筛选模型 Top"
+            data-testid="token-model-filter"
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <option value="">全部模型</option>
+            {(overview.data?.models ?? []).map((model) => (
+              <option key={model.key} value={model.key}>
+                {model.key}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {sourceFilter || modelFilter ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setSourceFilter('')
+              setModelFilter('')
+            }}
+            data-testid="token-clear-filter"
+          >
+            清除筛选
+          </Button>
+        ) : null}
+        {filteredTotals ? (
+          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+            按窗口内 {sourceFilter ? 'bySource' : 'byModel'} 汇总
+          </span>
+        ) : null}
       </div>
 
       {isError ? (
@@ -235,39 +332,45 @@ export default function TokenStatsPage() {
       {overview.data ? (
         <>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Metric label="总 tokens" value={formatTokenCount(overview.data.totals.total)} />
-            <Metric label="输入" value={formatTokenCount(overview.data.totals.input)} />
-            <Metric label="输出" value={formatTokenCount(overview.data.totals.output)} />
+            <Metric label="总 tokens" value={formatTokenCount(displayTotals?.total)} />
+            <Metric label="输入" value={formatTokenCount(displayTotals?.input)} />
+            <Metric label="输出" value={formatTokenCount(displayTotals?.output)} />
             <Metric
               label="缓存命中率"
-              value={formatHitRate(overview.data.totals.cacheHitRate)}
-              hint={`读 ${formatTokenCount(overview.data.totals.cacheRead)} / 写 ${formatTokenCount(overview.data.totals.cacheWrite)}`}
+              value={formatHitRate(displayTotals?.cacheHitRate)}
+              hint={`读 ${formatTokenCount(displayTotals?.cacheRead)} / 写 ${formatTokenCount(displayTotals?.cacheWrite)}`}
             />
-            <Metric label="未命中输入" value={formatTokenCount(overview.data.totals.uncachedInput)} />
-            <Metric label="记录数" value={overview.data.totals.records.toLocaleString('en-US')} />
+            <Metric label="未命中输入" value={formatTokenCount(displayTotals?.uncachedInput)} />
+            <Metric
+              label="记录数"
+              value={(displayTotals?.records ?? 0).toLocaleString('en-US')}
+            />
             <Metric label="模型数" value={`${overview.data.models.length}`} />
             <Metric label="项目数" value={`${overview.data.projects.length}`} />
           </div>
 
-          {overview.data.totals.total === 0 ? (
-            <div
-              data-testid="token-empty"
-              className="rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-12 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400"
-            >
-              还没有本机会话用量：点“重新扫描”让后端读一次本地数据。
-            </div>
+          {(displayTotals?.total ?? 0) === 0 ? (
+            filteredTotals ? (
+              <div
+                data-testid="token-filter-empty"
+                className="rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-12 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400"
+              >
+                当前筛选在该窗口内没有用量；清除筛选或换一个来源/模型。
+              </div>
+            ) : (
+              <div
+                data-testid="token-empty"
+                className="rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-12 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400"
+              >
+                还没有本机会话用量：点“重新扫描”让后端读一次本地数据。
+              </div>
+            )
           ) : (
             <Suspense fallback={<Skeleton className="h-48 w-full rounded-2xl" />}>
               <section className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">每日趋势</h2>
                 <div className="mt-3">
-                  <TrendChart
-                    points={(daily.data?.days ?? []).map((row) => ({
-                      label: row.date.slice(5),
-                      requests: row.records,
-                      tokens: row.total,
-                    }))}
-                  />
+                  <TrendChart points={trendPoints} />
                 </div>
               </section>
             </Suspense>
@@ -277,11 +380,15 @@ export default function TokenStatsPage() {
             <section className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">模型 Top</h2>
               <ul className="mt-2 space-y-1 text-xs">
-                {overview.data.models.length === 0 ? (
+                {modelRows.length === 0 ? (
                   <li className="text-slate-400 dark:text-slate-500">还没有模型数据</li>
                 ) : (
-                  overview.data.models.slice(0, 8).map((row) => (
-                    <li key={row.key} className="flex items-center justify-between gap-2">
+                  modelRows.slice(0, 8).map((row) => (
+                    <li
+                      key={row.key}
+                      data-testid={`token-model-${row.key}`}
+                      className="flex items-center justify-between gap-2"
+                    >
                       <span className="min-w-0 truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         {row.key}
                       </span>
@@ -318,7 +425,7 @@ export default function TokenStatsPage() {
             className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="border-b border-slate-200 px-4 py-2 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
-              会话 Top（最近 {sessions.data?.sessions.length ?? 0} 条）
+              会话 Top（最近 {sessionRows.length} 条{sourceFilter ? '，已按来源筛选' : ''}）
             </div>
             <div className="max-h-72 overflow-auto scrollbar-thin">
               <table className="w-full min-w-[640px] text-xs">
@@ -332,8 +439,12 @@ export default function TokenStatsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(sessions.data?.sessions ?? []).map((row) => (
-                    <tr key={`${row.source}:${row.sessionId}`} className="border-t border-slate-100 dark:border-slate-800">
+                  {sessionRows.map((row) => (
+                    <tr
+                      key={`${row.source}:${row.sessionId}`}
+                      data-testid={`token-session-${row.sessionId}`}
+                      className="border-t border-slate-100 dark:border-slate-800"
+                    >
                       <td className="max-w-[220px] truncate px-3 py-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         {row.sessionId}
                       </td>

@@ -9,8 +9,15 @@ import { IconAlert, IconChat, IconCopy, IconRefresh } from '../../app/ui/icons'
 import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import { useAccounts } from '../../features/accounts/queries'
 import { isSidecarUnavailable } from '../../features/clients/presentation'
-import { SESSION_CLIENT_LABEL, SESSION_CLIENTS } from '../../features/sessions/presentation'
+import {
+  SESSION_CLIENT_LABEL,
+  SESSION_CLIENTS,
+  SESSION_COPY_FILTER_LABEL,
+  deriveSessionCopyStatuses,
+  type SessionCopyFilterStatus,
+} from '../../features/sessions/presentation'
 import { useSessions } from '../../features/sessions/queries'
+import { useSessionLinks } from '../../features/links/queries'
 import { SessionTable } from '../../features/sessions/SessionTable'
 import { SessionDetailPanel } from '../../features/sessions/SessionDetailPanel'
 import { CopySessionsDialog } from '../../features/sessions/CopySessionsDialog'
@@ -31,20 +38,36 @@ export default function SessionsPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [detailId, setDetailId] = useState<string | null>(null)
   const [copyIds, setCopyIds] = useState<string[] | null>(null)
+  const [statusFilter, setStatusFilter] = useState<'all' | SessionCopyFilterStatus>('all')
+  const [sortOrder, setSortOrder] = useState<'recent' | 'oldest'>('recent')
 
   // 默认选第一个账号（账号列表异步到达）
   useEffect(() => {
     if (!accountId && accounts.length > 0) setAccountId(accounts[0].id)
   }, [accounts, accountId])
 
-  // 切换筛选后清空选择与详情
+  // 切换筛选/排序后清空选择与详情
   useEffect(() => {
     setSelected(new Set())
     setDetailId(null)
-  }, [client, accountId])
+  }, [client, accountId, statusFilter, sortOrder])
 
   const query = useSessions({ client, accountId })
   const sessions = query.data?.sessions ?? []
+  const linksQuery = useSessionLinks(client)
+  const copyStatuses = useMemo(
+    () => deriveSessionCopyStatuses(linksQuery.data?.links ?? []),
+    [linksQuery.data],
+  )
+  const visibleSessions = useMemo(() => {
+    const filtered =
+      statusFilter === 'all'
+        ? sessions
+        : sessions.filter((session) => copyStatuses.get(session.id) === statusFilter)
+    return [...filtered].sort((left, right) =>
+      sortOrder === 'recent' ? right.updatedAt - left.updatedAt : left.updatedAt - right.updatedAt,
+    )
+  }, [sessions, statusFilter, sortOrder, copyStatuses])
   const titles = useMemo(() => {
     const map = new Map<string, string>()
     for (const session of sessions) map.set(session.id, session.title)
@@ -66,7 +89,9 @@ export default function SessionsPage() {
 
   const toggleAll = () => {
     setSelected((previous) =>
-      previous.size === sessions.length ? new Set() : new Set(sessions.map((session) => session.id)),
+      previous.size === visibleSessions.length
+        ? new Set()
+        : new Set(visibleSessions.map((session) => session.id)),
     )
   }
 
@@ -76,6 +101,8 @@ export default function SessionsPage() {
   }
 
   const empty = !query.isPending && !query.isError && sessions.length === 0
+  const filteredEmpty =
+    !query.isPending && !query.isError && sessions.length > 0 && visibleSessions.length === 0
 
   return (
     <div className="space-y-5">
@@ -83,7 +110,9 @@ export default function SessionsPage() {
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">会话</h1>
-            {sessions.length > 0 ? <Badge tone="neutral">{sessions.length}</Badge> : null}
+            {visibleSessions.length > 0 ? (
+              <Badge tone="neutral">{visibleSessions.length}</Badge>
+            ) : null}
             {typeof query.data?.skipped === 'number' && query.data.skipped > 0 ? (
               <Badge tone="warning">跳过 {query.data.skipped} 个损坏索引</Badge>
             ) : null}
@@ -149,6 +178,40 @@ export default function SessionsPage() {
                 {account.nickname || account.id}
               </option>
             ))}
+          </select>
+        </label>
+
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          状态
+          <select
+            value={statusFilter}
+            onChange={(event) =>
+              setStatusFilter(event.target.value as 'all' | SessionCopyFilterStatus)
+            }
+            aria-label="筛选复制状态"
+            data-testid="sessions-status"
+            className={SELECT_CLASSES}
+          >
+            <option value="all">全部状态</option>
+            {(['copied', 'conflict', 'failed'] as const).map((status) => (
+              <option key={status} value={status}>
+                {SESSION_COPY_FILTER_LABEL[status]}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          排序
+          <select
+            value={sortOrder}
+            onChange={(event) => setSortOrder(event.target.value as 'recent' | 'oldest')}
+            aria-label="会话排序"
+            data-testid="sessions-sort"
+            className={SELECT_CLASSES}
+          >
+            <option value="recent">最近优先</option>
+            <option value="oldest">最早优先</option>
           </select>
         </label>
 
@@ -229,10 +292,20 @@ export default function SessionsPage() {
         </div>
       ) : null}
 
-      {sessions.length > 0 ? (
+      {filteredEmpty ? (
+        <div
+          data-testid="sessions-filter-empty"
+          className="rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-12 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400"
+        >
+          没有符合当前状态筛选的会话；可切回“全部状态”或到「关联会话」页处理冲突。
+        </div>
+      ) : null}
+
+      {visibleSessions.length > 0 ? (
         <>
           <SessionTable
-            sessions={sessions}
+            sessions={visibleSessions}
+            copyStatuses={copyStatuses}
             selected={selected}
             nowMs={now}
             onToggle={toggle}
@@ -240,7 +313,8 @@ export default function SessionsPage() {
             onOpen={(session: SessionSummary) => setDetailId(session.id)}
           />
           <p className="text-xs text-slate-400 dark:text-slate-500">
-            已选 {selectedIds.length} / {sessions.length} 个会话
+            已选 {selectedIds.length} / {visibleSessions.length} 个会话
+            {statusFilter === 'all' ? '' : '（已筛选）'}
             {typeof query.data?.skipped === 'number' && query.data.skipped > 0
               ? ` · 另有 ${query.data.skipped} 个损坏索引被跳过`
               : ''}

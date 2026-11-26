@@ -1,5 +1,5 @@
 import type { BadgeProps } from '../../app/ui/Badge'
-import type { TokenCounts } from '../../lib/types'
+import type { TokenCounts, TokenDailyRow } from '../../lib/types'
 
 export const TOKEN_SOURCE_LABEL: Record<string, string> = {
   'codebuddy-cli': 'CodeBuddy CLI',
@@ -62,4 +62,35 @@ export function scanSummary(lastScan: Record<string, unknown> | null): string {
   const changed = Number(lastScan.changed ?? 0)
   const duration = Number(lastScan.durationMs ?? 0)
   return `${files} 个文件 · 变更 ${changed} · 耗时 ${duration} ms`
+}
+
+/** 把多天的 counts 汇总；缓存命中率按汇总后的 input/cacheRead 重算。 */
+export function sumTokenCounts(rows: TokenCounts[]): TokenCounts {
+  const total = rows.reduce((acc, row) => acc + row.total, 0)
+  const input = rows.reduce((acc, row) => acc + row.input, 0)
+  const output = rows.reduce((acc, row) => acc + row.output, 0)
+  const cacheRead = rows.reduce((acc, row) => acc + row.cacheRead, 0)
+  const cacheWrite = rows.reduce((acc, row) => acc + row.cacheWrite, 0)
+  const uncachedInput = rows.reduce((acc, row) => acc + row.uncachedInput, 0)
+  const records = rows.reduce((acc, row) => acc + row.records, 0)
+  return {
+    total,
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    uncachedInput,
+    records,
+    cacheHitRate: input > 0 ? Number((cacheRead / input).toFixed(4)) : null,
+  }
+}
+
+/** 来源筛选：优先用 daily.bySource，缺失的来源按 0 计。 */
+export function aggregateBySource(days: TokenDailyRow[], source: string): TokenCounts {
+  return sumTokenCounts(days.map((day) => day.bySource?.[source]).filter(Boolean) as TokenCounts[])
+}
+
+/** 模型筛选：优先用 daily.byModel，缺失的模型按 0 计。 */
+export function aggregateByModel(days: TokenDailyRow[], model: string): TokenCounts {
+  return sumTokenCounts(days.map((day) => day.byModel?.[model]).filter(Boolean) as TokenCounts[])
 }

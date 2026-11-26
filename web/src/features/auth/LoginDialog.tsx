@@ -187,6 +187,10 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
 
       {stage.kind === 'active' && activeStart ? (
         <div className="flex flex-col items-center gap-3">
+          {/*
+           * 二维码容器刻意固定白底/浅色边框：扫码识别依赖高对比度，
+           * 夜晚主题也不跟随深色卡片（这是本页唯一保留白底的区域）。
+           */}
           <div className="relative rounded-xl border border-slate-200 bg-white p-2 dark:border-slate-700">
             <img
               data-testid="login-qr"

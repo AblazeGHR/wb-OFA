@@ -3,15 +3,18 @@
 - `POST /api/accounts/{id}/checkin` → 202 + jobId（同账号已有任务时 200 复用）
 - `POST /api/accounts/checkin` → 202 + jobId（全账号，total=账号数）
 - `GET  /api/checkin/logs?accountId=&limit=` → 最近的 checkin_logs
+- `GET  /api/checkin/status?probe=` → 今日签到状态；probe=true 时实时问上游
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
-from ..models import CheckinLogsResponse, JobAccepted
+from ..ids import now_iso
+from ..models import CheckinLogsResponse, CheckinStatusResponse, JobAccepted
 from ..runtime import Runtime
 from .deps import get_runtime
 from .errors import ApiError
@@ -36,6 +39,61 @@ def checkin_logs(
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
     return {'logs': runtime.store.list_checkin_logs(accountId, limit)}
+
+
+@router.get('/checkin/status', response_model=CheckinStatusResponse)
+async def checkin_status(
+    probe: bool = Query(default=False, description='true 时实时查询上游（只读，不发签到）'),
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """今日签到状态。
+
+    默认读本地 `last_checkin_at`（零上游请求，页面秒开）；`probe=true` 时并发
+    查询每个国内版账号的上游状态——这样「用 wb-switch/客户端签过、OFA 没记录」
+    也能正确显示已签到，并把结果回写本地。
+    """
+    accounts = runtime.store.list_public()
+    entries: dict[str, dict[str, Any]] = {}
+    for account in accounts:
+        is_cn = account['variant'] == 'cn'
+        entries[account['id']] = {
+            'accountId': account['id'],
+            'variant': account['variant'],
+            'checkedInToday': bool(account.get('checkedInToday')),
+            'supported': is_cn,
+            'source': 'local',
+            'message': '' if is_cn else '国际版无签到体系',
+        }
+
+    if not probe:
+        return {'accounts': list(entries.values()), 'probedAt': None}
+
+    targets = [
+        account
+        for account in accounts
+        if account['variant'] == 'cn' and account['status'] != 'disabled'
+    ]
+
+    async def probe_one(account: dict[str, Any]) -> None:
+        entry = entries[account['id']]
+        try:
+            secrets = runtime.store.get_secrets(account['id']) or {}
+            status = await runtime.checkin.client.checkin_status('cn', secrets)
+        except Exception as exc:  # noqa: BLE001 - 单个账号失败不影响其它账号
+            entry['message'] = f'状态查询异常：{type(exc).__name__}'
+            return
+        entry.update(
+            checkedInToday=bool(status.today_checked_in) if status.ok else entry['checkedInToday'],
+            supported=status.supported,
+            source='upstream',
+            message=status.message,
+        )
+        if status.ok and status.today_checked_in and not account.get('checkedInToday'):
+            runtime.store.mark_checked_in(account['id'])
+
+    if targets:
+        await asyncio.gather(*(probe_one(account) for account in targets))
+    return {'accounts': list(entries.values()), 'probedAt': now_iso()}
 
 
 @router.post('/accounts/{account_id}/checkin', response_model=JobAccepted)

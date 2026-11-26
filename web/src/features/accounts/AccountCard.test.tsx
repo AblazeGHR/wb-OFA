@@ -270,6 +270,49 @@ describe('账号卡片 · 客户端图标', () => {
   })
 })
 
+describe('账号卡片 · 签到状态与当前客户端', () => {
+  it('今日已签到显示绿色徽标，签到按钮带 checked 标记', () => {
+    const account: Account = { ...mockAccounts()[0], checkedInToday: true }
+    renderCard({ account })
+
+    expect(screen.getByTestId('checked-in-acc_mock_cn_01')).toHaveTextContent('今日已签到')
+    expect(screen.getByTestId('checkin-acc_mock_cn_01')).toHaveAttribute('data-checked-in', 'true')
+  })
+
+  it('未签到不显示今日徽标', () => {
+    const account: Account = { ...mockAccounts()[2], checkedInToday: false }
+    renderCard({ account })
+
+    expect(screen.queryByTestId('checked-in-acc_mock_cn_02')).not.toBeInTheDocument()
+    expect(screen.getByTestId('checkin-acc_mock_cn_02')).toHaveAttribute('data-checked-in', 'false')
+  })
+
+  it('当前账号的客户端图标用绿色描边、淡绿底与绿色勾角标', () => {
+    renderCard()
+
+    const active = screen.getByTestId('client-mark-workbuddy')
+    expect(active).toHaveAttribute('data-active', 'true')
+    expect(active.className).toContain('border-emerald-500/45')
+    expect(active.className).toContain('bg-emerald-500/15')
+    const badge = Array.from(active.querySelectorAll('span')).find((node) =>
+      node.className.includes('bg-emerald-500'),
+    )
+    expect(badge).toBeTruthy()
+  })
+
+  it('使用 wb-switch 的官方图标资源（图片而不是自绘通用图标）', () => {
+    renderCard()
+
+    const workbuddy = screen.getByTestId('client-mark-workbuddy')
+    const image = workbuddy.querySelector('img')
+    expect(image).toBeTruthy()
+    expect(image?.getAttribute('src')).toContain('workbuddy-official-icon')
+
+    const ide = screen.getByTestId('client-mark-ide').querySelector('img')
+    expect(ide?.getAttribute('src')).toContain('codebuddy-cn-ide-icon')
+  })
+})
+
 describe('账号卡片 · 模型限额', () => {
   const now = Date.now()
 

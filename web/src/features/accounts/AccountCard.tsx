@@ -146,7 +146,7 @@ export function AccountCard({
           className={cn(
             'relative flex items-start gap-3 rounded-t-2xl border-b border-slate-100 px-5 py-3.5 dark:border-slate-800',
             activeProbe
-              ? 'bg-indigo-50/60 dark:bg-indigo-500/[0.06]'
+              ? 'bg-emerald-50/50 dark:bg-emerald-500/[0.06]'
               : 'bg-slate-50/60 dark:bg-white/[0.02]',
           )}
         >
@@ -154,7 +154,7 @@ export function AccountCard({
             <div
               className={cn(
                 'absolute -right-10 -top-16 size-24 rounded-full blur-2xl',
-                activeProbe ? 'bg-indigo-500/15' : 'bg-slate-400/10',
+                activeProbe ? 'bg-emerald-500/15' : 'bg-slate-400/10',
               )}
             />
           </div>
@@ -171,6 +171,11 @@ export function AccountCard({
                 {variantLabel(account.variant)}
               </Badge>
               <Badge tone={statusTone(account.status)}>{statusLabel(account.status)}</Badge>
+              {account.checkedInToday ? (
+                <span data-testid={`checked-in-${account.id}`}>
+                  <Badge tone="success">今日已签到</Badge>
+                </span>
+              ) : null}
               <RateLimitChip entries={rateLimits} />
             </div>
             <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">
@@ -181,6 +186,7 @@ export function AccountCard({
           <div className="relative z-10 flex shrink-0 items-center gap-1.5">
             <ClientIconGroup
               accountId={account.id}
+              variant={account.variant}
               probes={probes}
               busy={switchBusy}
               switchingTarget={switchingTarget}
@@ -388,9 +394,10 @@ export function AccountCard({
             variant="ghost"
             loading={checkin.isRunning}
             onClick={() => checkin.start(account.id)}
-            aria-label={`签到 ${displayName}`}
-            title="立即签到"
+            aria-label={account.checkedInToday ? `${displayName} 今日已签到` : `签到 ${displayName}`}
+            title={account.checkedInToday ? '今日已签到（重复执行是幂等的）' : '立即签到'}
             data-testid={`checkin-${account.id}`}
+            data-checked-in={account.checkedInToday ? 'true' : 'false'}
           >
             {checkin.isRunning ? <IconSpinner /> : <IconCheck />}
           </Button>

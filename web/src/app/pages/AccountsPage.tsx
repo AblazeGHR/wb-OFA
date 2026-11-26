@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { describeError, isUnauthorized } from '../../lib/api'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
@@ -10,7 +11,7 @@ import { IconAlert, IconCheck, IconGrid, IconPlus, IconQrCode, IconRefresh, Icon
 import { AccountCard } from '../../features/accounts/AccountCard'
 import { AccountTable } from '../../features/accounts/AccountTable'
 import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog'
-import { useAccounts } from '../../features/accounts/queries'
+import { accountsQueryKey, useAccounts, useCheckinStatus } from '../../features/accounts/queries'
 import { LoginDialog } from '../../features/auth/LoginDialog'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 import { SwitchDialog } from '../../features/switch/SwitchDialog'
@@ -44,6 +45,7 @@ function persistViewMode(mode: ViewMode): void {
 /** 账号页（M1+）：卡片/表格切换、扫码登录、积分刷新与签到、删除。 */
 export default function AccountsPage() {
   const { data, isPending, isError, error, refetch, isFetching } = useAccounts()
+  const queryClient = useQueryClient()
   const [view, setView] = useState<ViewMode>(readViewMode)
   const [loginOpen, setLoginOpen] = useState(false)
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null)
@@ -56,6 +58,32 @@ export default function AccountsPage() {
   const directSwitch = useDirectSwitch()
 
   const accounts = data?.accounts ?? []
+  const checkinStatusQuery = useCheckinStatus(accounts.length > 0)
+
+  // 上游探测优先于本地 lastCheckinAt：在 wb-switch/客户端签过、OFA 没记录时也能显示已签到。
+  const checkinByAccount = useMemo(
+    () => new Map((checkinStatusQuery.data?.accounts ?? []).map((entry) => [entry.accountId, entry])),
+    [checkinStatusQuery.data],
+  )
+  const viewAccounts = useMemo(
+    () =>
+      accounts.map((account) => {
+        const entry = checkinByAccount.get(account.id)
+        return entry?.supported ? { ...account, checkedInToday: entry.checkedInToday } : account
+      }),
+    [accounts, checkinByAccount],
+  )
+
+  // 探测确认「今日已签到」但本地还没记录时，回源一次列表，让徽标/最后签到同步。
+  useEffect(() => {
+    const entries = checkinStatusQuery.data?.accounts
+    if (!entries?.length) return
+    const changed = entries.some(
+      (entry) => entry.checkedInToday && !accounts.find((account) => account.id === entry.accountId)?.checkedInToday,
+    )
+    if (changed) void queryClient.invalidateQueries({ queryKey: accountsQueryKey })
+  }, [checkinStatusQuery.data, accounts, queryClient])
+
   const probes = clientsQuery.data?.clients ?? []
   const rateLimits = useMemo(
     () => rateLimitsByAccount(rateLimitsQuery.data),
@@ -227,7 +255,7 @@ export default function AccountsPage() {
       {!isPending && accounts.length > 0 ? (
         view === 'cards' ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" data-testid="accounts-cards">
-            {accounts.map((account) => (
+            {viewAccounts.map((account) => (
               <AccountCard
                 key={account.id}
                 account={account}
@@ -246,7 +274,7 @@ export default function AccountsPage() {
             ))}
           </div>
         ) : (
-          <AccountTable accounts={accounts} onDelete={setAccountToDelete} />
+          <AccountTable accounts={viewAccounts} onDelete={setAccountToDelete} />
         )
       ) : null}
 

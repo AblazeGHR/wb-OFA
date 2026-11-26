@@ -169,8 +169,13 @@ class CheckinService:
         result: CheckinResult = await self.client.daily_checkin(variant, secrets)
         status = _log_status(result.status)
         self.store.add_checkin_log(account_id, 'checkin', status, result.message)
+        # 成功与「今日已签到」都写 last_checkin_at：否则卡片永远显示“未签到”，
+        # 也让「今日已签到」必须依赖一次额外的上游查询才能得出。
+        if status in ('ok', 'already'):
+            self.store.mark_checked_in(account_id)
         payload = result.public()
         payload['ok'] = result.ok
+        payload['checkedInToday'] = status in ('ok', 'already')
         return payload
 
     async def _run_active(

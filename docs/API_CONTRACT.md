@@ -57,10 +57,13 @@ Base URL：`http://127.0.0.1:7870`
     ]
   },
   "lastCheckinAt": "2026-11-25T09:00:00+08:00",
+  "checkedInToday": true,
   "createdAt": "2026-11-20T10:00:00+08:00",
   "updatedAt": "2026-11-25T21:59:00+08:00"
 }
 ```
+
+`checkedInToday` = 本地 `lastCheckinAt` 是否属于今天；签到成功/「今日已签到」/上游探测确认都会回写 `lastCheckinAt`。
 
 `credits` 允许为 `null`（从未查询）。`stale=true` 表示超过 5 分钟未刷新；UI 必须显示时间而不是转圈。
 
@@ -180,6 +183,26 @@ Base URL：`http://127.0.0.1:7870`
 ```
 
 `limit` 1..500，默认 50；当前只支持账号筛选，无分页游标与 kind 筛选。
+
+### GET /api/checkin/status?probe=false
+
+```json
+{
+  "accounts": [
+    {
+      "accountId": "acc_...",
+      "variant": "cn",
+      "checkedInToday": true,
+      "supported": true,
+      "source": "upstream",
+      "message": ""
+    }
+  ],
+  "probedAt": "2026-11-26T15:30:00+08:00"
+}
+```
+
+`probe=true` 时并发查询每个国内版账号的上游签到状态（只读，不发签到），并把「今日已签到」回写本地；国际版 `supported=false`，UI 不得显示成“未签到”。不传 `probe` 只读本地，零上游请求。
 
 ### 自动轮换（M2）
 

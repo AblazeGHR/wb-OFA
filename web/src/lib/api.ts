@@ -4,6 +4,7 @@ import type {
   AccountsSnapshot,
   ApiErrorBody,
   CheckinLogsResponse,
+  CheckinStatusResponse,
   ClientsResponse,
   GatewayProtocol,
   GatewaySettings,
@@ -504,6 +505,13 @@ export const api = {
   /** POST /api/accounts/checkin —— 全部账号签到，job.total 为账号数。 */
   checkinAll(signal?: AbortSignal): Promise<JobAccepted> {
     return request<JobAccepted>('/api/accounts/checkin', { method: 'POST', signal })
+  },
+
+  /** GET /api/checkin/status?probe= —— 今日签到状态；probe=true 会实时问上游。 */
+  checkinStatus(probe = true, signal?: AbortSignal): Promise<CheckinStatusResponse> {
+    return request<CheckinStatusResponse>(`/api/checkin/status?probe=${probe ? 'true' : 'false'}`, {
+      signal,
+    })
   },
 }
 

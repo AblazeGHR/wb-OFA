@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Callable
 
 from ..config import Settings
@@ -41,6 +42,20 @@ def _credit_number(value: float | int | None) -> int | float | None:
         return None
     number = float(value)
     return int(number) if number.is_integer() else round(number, 2)
+
+
+def _local_day() -> str:
+    return datetime.now().astimezone().date().isoformat()
+
+
+def is_today(value: str | None) -> bool:
+    """ISO 时间戳（带本地偏移）是否属于本地今天；空值/坏值一律 False。"""
+    if not value:
+        return False
+    try:
+        return str(value)[:10] == _local_day()
+    except Exception:  # noqa: BLE001 - 只做展示，不因脏数据报错
+        return False
 
 
 class AccountStore:
@@ -90,6 +105,7 @@ class AccountStore:
             'tokenExpiresAt': row['token_expires_at'],
             'credits': credits,
             'lastCheckinAt': row['last_checkin_at'],
+            'checkedInToday': is_today(row['last_checkin_at']),
             'createdAt': row['created_at'],
             'updatedAt': row['updated_at'],
         }
@@ -395,6 +411,19 @@ class AccountStore:
             )
 
     # ── 签到/保活日志 ────────────────────────────────────
+    def mark_checked_in(self, account_id: str, at: str | None = None) -> None:
+        """记录「今日已签到」：写 `last_checkin_at`（不影响 updated_at/账号状态）。
+
+        签到成功、上游幂等「已签到」、以及状态探测确认今日已签到时都会调用；
+        卡片与 CLI 的「最后签到 / 今日已签到」都以此为准。
+        """
+        stamp = at or now_iso()
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET last_checkin_at = ? WHERE id = ?',
+                (stamp, account_id),
+            )
+
     def add_checkin_log(self, account_id: str, kind: str, status: str, message: str = '') -> int:
         """写一条 checkin_logs（kind: checkin|travel|active|keepalive；status: ok|already|failed|skipped）。"""
         safe = scrub(message or '')[:500]

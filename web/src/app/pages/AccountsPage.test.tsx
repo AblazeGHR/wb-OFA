@@ -49,6 +49,28 @@ describe('账号页 · 有数据', () => {
     expect(within(fresh).getByText(/秒前|刚刚/)).toBeInTheDocument()
   })
 
+  it('今日已签到的账号显示绿色徽标，未签到账号不显示', async () => {
+    renderAccountsPage()
+
+    const fresh = await screen.findByTestId('account-card-acc_mock_cn_01')
+    expect(within(fresh).getByTestId('checked-in-acc_mock_cn_01')).toHaveTextContent('今日已签到')
+
+    const relogin = screen.getByTestId('account-card-acc_mock_cn_02')
+    expect(within(relogin).queryByText('今日已签到')).not.toBeInTheDocument()
+    expect(within(relogin).getByText('未签到')).toBeInTheDocument()
+  })
+
+  it('表格视图同样把今日已签到标成绿色状态', async () => {
+    renderAccountsPage()
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    fireEvent.click(screen.getByLabelText('表格视图'))
+
+    const row = await screen.findByTestId('account-row-acc_mock_cn_01')
+    const cell = within(row).getByText('今日已签到')
+    expect(cell.closest('div')?.className).toContain('text-emerald-600')
+  })
+
   it('stale 积分显示已过期，未查询积分的账号显示未签到', async () => {
     renderAccountsPage()
 

@@ -58,6 +58,30 @@ class CheckinResult:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckinStatus:
+    """今日签到状态（只读查询，不触发签到）。
+
+    `supported=False` 表示该档位没有签到体系（国际版），此时 `today_checked_in`
+    恒为 False 且不应展示为“未签到”，前端按“不支持”处理。
+    """
+
+    ok: bool
+    today_checked_in: bool = False
+    supported: bool = True
+    message: str = ''
+    streak_days: int | None = None
+
+    def public(self) -> dict[str, Any]:
+        return {
+            'ok': self.ok,
+            'todayCheckedIn': self.today_checked_in,
+            'supported': self.supported,
+            'message': self.message,
+            'streakDays': self.streak_days,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ActivityResult:
     status: str  # ok | skipped | failed
     message: str = ''
@@ -126,6 +150,17 @@ def _has_keyword(message: str, keywords: tuple[str, ...]) -> bool:
     return any(keyword in lowered for keyword in keywords)
 
 
+def _truthy(value: Any) -> bool:
+    """上游布尔字段兼容：true / 1 / "true" / "yes" 都算真。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'y', 'on')
+    return False
+
+
 class CheckinClient:
     def __init__(self, settings: Settings, auth: AuthClient | None = None) -> None:
         self.settings = settings
@@ -169,6 +204,51 @@ class CheckinClient:
         if _has_keyword(message, _INACTIVE_KEYWORDS):
             return CheckinResult('skipped', message, code)
         return CheckinResult('failed', message or f'签到失败（code={code}）', code)
+
+    async def checkin_status(self, variant: str, secrets: dict[str, Any]) -> CheckinStatus:
+        """查询今日是否已签到：先 `checkin-activity-status`，404 才回落 `checkin-status`。
+
+        只读；不写库、不签到。国际版没有签到体系，直接返回 `supported=False`，
+        绝不发请求。
+        """
+        if variant != realm.CN:
+            return CheckinStatus(True, supported=False, message='国际版无签到体系')
+        if not str(secrets.get('access_token') or ''):
+            return CheckinStatus(False, message='账号缺少 accessToken')
+
+        headers = realm.billing_headers(variant, secrets)
+        response = None
+        for kind in ('checkin-activity-status', 'checkin-status'):
+            for path in realm.billing_paths(variant, kind):
+                try:
+                    response = await self.auth.request(
+                        'GET', f'{realm.billing_base(variant)}{path}', headers=headers
+                    )
+                except UpstreamError as exc:
+                    return CheckinStatus(False, message=exc.message)
+                if response.status_code != 404:
+                    break
+            if response is not None and response.status_code != 404:
+                break
+        if response is None:  # pragma: no cover - 路径候选永不为空
+            return CheckinStatus(False, message='没有可用的签到状态路径')
+
+        code, data = envelope(response)
+        payload = data if isinstance(data, dict) else {}
+        if code not in (0, 200):
+            return CheckinStatus(
+                False,
+                message=_response_message(response, code) or f'签到状态查询失败（code={code}）',
+            )
+
+        today = _truthy(
+            payload.get('today_checked_in', payload.get('todayCheckedIn', payload.get('checked_in_today')))
+        )
+        streak = payload.get('streak')
+        if isinstance(streak, dict):
+            streak = streak.get('days')
+        streak_days = int(streak) if isinstance(streak, (int, float)) and not isinstance(streak, bool) else None
+        return CheckinStatus(True, today_checked_in=today, streak_days=streak_days)
 
     # ── 活跃上报 ─────────────────────────────────────────
     async def report_activity(self, variant: str, secrets: dict[str, Any]) -> ActivityResult:

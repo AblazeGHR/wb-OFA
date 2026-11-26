@@ -94,8 +94,25 @@ function AccountTableRow({ account, onDelete }: RowProps) {
         {formatCreditsAge(credits, now)}
       </div>
 
-      <div role="cell" className="truncate tabular-nums text-slate-500 dark:text-slate-400">
-        {account.lastCheckinAt ? formatDateTime(account.lastCheckinAt) : '未签到'}
+      <div
+        role="cell"
+        className={cn(
+          'flex min-w-0 items-center gap-1 truncate tabular-nums',
+          account.checkedInToday
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-slate-500 dark:text-slate-400',
+        )}
+      >
+        {account.checkedInToday ? (
+          <>
+            <IconCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />
+            <span className="truncate">今日已签到</span>
+          </>
+        ) : account.lastCheckinAt ? (
+          <span className="truncate">{formatDateTime(account.lastCheckinAt)}</span>
+        ) : (
+          '未签到'
+        )}
       </div>
 
       <div role="cell" className="flex items-center justify-end gap-0.5">

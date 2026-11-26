@@ -59,6 +59,8 @@ export interface Account {
   tokenExpiresAt: string | null
   credits: Credits | null
   lastCheckinAt: string | null
+  /** 今日是否已签到（本地 lastCheckinAt 或上游探测确认）。 */
+  checkedInToday?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -205,6 +207,22 @@ export interface CheckinLog {
 /** GET /api/checkin/logs?accountId=&limit= */
 export interface CheckinLogsResponse {
   logs: CheckinLog[]
+}
+
+/** GET /api/checkin/status 的单个账号条目。 */
+export interface CheckinStatusEntry {
+  accountId: string
+  variant: Variant
+  checkedInToday: boolean
+  /** 国际版没有签到体系：false 时不要显示成“未签到”。 */
+  supported: boolean
+  source: 'local' | 'upstream'
+  message: string
+}
+
+export interface CheckinStatusResponse {
+  accounts: CheckinStatusEntry[]
+  probedAt: string | null
 }
 
 /** 五端客户端；`all` 只在切号目标里出现。 */

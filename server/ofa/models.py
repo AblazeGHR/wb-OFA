@@ -45,6 +45,7 @@ class Account(BaseModel):
     tokenExpiresAt: str | None = None
     credits: Credits | None = None
     lastCheckinAt: str | None = None
+    checkedInToday: bool = False
     createdAt: str
     updatedAt: str
 
@@ -135,6 +136,22 @@ class CheckinLog(BaseModel):
 
 class CheckinLogsResponse(BaseModel):
     logs: list[CheckinLog]
+
+
+class CheckinStatusEntry(BaseModel):
+    """单个账号的今日签到状态（本地缓存或上游探测）。"""
+
+    accountId: str
+    variant: Variant
+    checkedInToday: bool = False
+    supported: bool = True
+    source: Literal['local', 'upstream'] = 'local'
+    message: str = ''
+
+
+class CheckinStatusResponse(BaseModel):
+    accounts: list[CheckinStatusEntry]
+    probedAt: str | None = None
 
 
 class SchedulerTaskSettings(BaseModel):

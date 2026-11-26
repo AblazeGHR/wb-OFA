@@ -1,23 +1,33 @@
-import type { ReactNode } from 'react'
 import { cn } from '../../lib/cn'
-import type { ClientProbe, ClientTarget } from '../../lib/types'
+import type { ClientProbe, ClientTarget, Variant } from '../../lib/types'
+import { IconCheck, IconSpinner } from '../../app/ui/icons'
 import {
-  IconCheck,
-  IconCode,
-  IconJetbrains,
-  IconMonitor,
-  IconSpinner,
-  IconTerminal,
-  IconVsCode,
-} from '../../app/ui/icons'
+  CodeBuddyAiIdeMark,
+  CodeBuddyCnIdeMark,
+  CodeBuddyMark,
+  JetbrainsMark,
+  VscodeExtAiMark,
+  VscodeExtMark,
+  WorkBuddyAiMark,
+  WorkBuddyMark,
+} from '../../app/ui/ProductMarks'
 import { CLIENT_LABEL, CLIENT_TARGETS } from '../clients/presentation'
 
-const CLIENT_MARK: Record<ClientTarget, (props: { className?: string }) => ReactNode> = {
-  workbuddy: IconMonitor,
-  ide: IconCode,
-  cli: IconTerminal,
-  vscode: IconVsCode,
-  jetbrains: IconJetbrains,
+/** 每个端按账号档位选择官方图标（国际版带 INTL 角标），与 wb-switch 一致。 */
+function markFor(target: ClientTarget, variant: Variant) {
+  const ai = variant === 'ai'
+  switch (target) {
+    case 'workbuddy':
+      return ai ? WorkBuddyAiMark : WorkBuddyMark
+    case 'ide':
+      return ai ? CodeBuddyAiIdeMark : CodeBuddyCnIdeMark
+    case 'vscode':
+      return ai ? VscodeExtAiMark : VscodeExtMark
+    case 'jetbrains':
+      return JetbrainsMark
+    case 'cli':
+      return CodeBuddyMark
+  }
 }
 
 /** 当前探测状态下的一句话（图标 tooltip 与 aria-label 共用）。 */
@@ -30,6 +40,7 @@ export function clientStatusText(probe: ClientProbe | undefined): string {
 
 export interface ClientIconGroupProps {
   accountId: string
+  variant: Variant
   probes: ClientProbe[]
   /** 任一端的直连切号进行中：全部图标禁用，避免并发。 */
   busy: boolean
@@ -43,13 +54,15 @@ export interface ClientIconGroupProps {
 /**
  * 卡片头的五端客户端图标组：点击即直连切号。
  *
- * - 当前账号：主色淡底 + 右上勾角标，点击无效；
+ * - **当前账号：绿色描边/淡绿底 + 右上绿色勾角标**（wb-switch 同款结构，
+ *   只把主色换成绿色，避免与 OFA 的靛蓝主色混淆）；
  * - 运行中：右上绿点（运行状态未知时不画点）；
  * - 未安装 / 平台不支持：置灰禁用，tooltip 说明原因；
  * - hover 时显示“客户端：状态”的浮动标签，同时保留原生 title 兜底。
  */
 export function ClientIconGroup({
   accountId,
+  variant,
   probes,
   busy,
   switchingTarget,
@@ -77,7 +90,7 @@ export function ClientIconGroup({
             : busy
               ? `${CLIENT_LABEL[target]}：切号进行中，请稍候`
               : `切换到 ${CLIENT_LABEL[target]}（${status}）`
-        const Mark = CLIENT_MARK[target]
+        const Mark = markFor(target, variant)
 
         return (
           <span key={target} className="group/client relative inline-flex">
@@ -96,18 +109,18 @@ export function ClientIconGroup({
                 'relative grid size-7 place-items-center rounded-lg border transition-colors',
                 'disabled:cursor-not-allowed',
                 active
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-600 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-600 shadow-[0_0_0_1px_rgba(16,185,129,0.12)] dark:border-emerald-400/45 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : 'border-slate-200 bg-white/70 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200',
                 unavailable && 'opacity-40 hover:border-slate-200 hover:text-slate-500 dark:hover:border-slate-800',
               )}
             >
-              {switching ? <IconSpinner className="h-3.5 w-3.5" /> : <Mark className="h-3.5 w-3.5" />}
+              {switching ? <IconSpinner className="h-3.5 w-3.5" /> : <Mark size={15} />}
               {active ? (
                 <span
                   aria-hidden="true"
-                  className="absolute -right-1 -top-1 grid size-3.5 place-items-center rounded-full bg-indigo-600 text-white dark:bg-indigo-400 dark:text-slate-950"
+                  className="absolute -right-1 -top-1 grid size-3.5 place-items-center rounded-full bg-emerald-500 text-white ring-1 ring-white dark:text-slate-950 dark:ring-slate-900"
                 >
-                  <IconCheck className="h-2.5 w-2.5" />
+                  <IconCheck className="h-2.5 w-2.5" strokeWidth={3} />
                 </span>
               ) : running ? (
                 <span

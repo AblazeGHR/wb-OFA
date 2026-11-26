@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, describeError } from '../../lib/api'
 import { isTerminalJobStatus } from '../../lib/format'
 import type { Job, JobAccepted } from '../../lib/types'
-import { accountsQueryKey } from '../accounts/queries'
+import { accountsQueryKey, checkinStatusQueryKey } from '../accounts/queries'
 import { useJobPolling } from './useJobPolling'
 import { checkinLogsQueryKey } from '../tasks/queries'
 
@@ -25,8 +25,8 @@ const ACTIONS: Record<AccountJobAction, JobActionConfig> = {
   },
   checkin: {
     start: (accountId) => (accountId ? api.checkinAccount(accountId) : api.checkinAll()),
-    // 签到会写 lastCheckinAt 和任务日志，两个缓存都要回源
-    invalidates: [accountsQueryKey, checkinLogsQueryKey],
+    // 签到会写 lastCheckinAt / checkedInToday 和任务日志，相关缓存都要回源
+    invalidates: [accountsQueryKey, checkinLogsQueryKey, checkinStatusQueryKey],
   },
 }
 

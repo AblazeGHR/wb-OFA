@@ -131,6 +131,7 @@ async def test_accounts_response_is_contract_shaped(client, seed_account) -> Non
         'tokenExpiresAt',
         'credits',
         'lastCheckinAt',
+        'checkedInToday',
         'createdAt',
         'updatedAt',
     }

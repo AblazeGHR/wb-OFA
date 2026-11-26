@@ -330,6 +330,7 @@ function defaultAccounts(): Account[] {
         ],
       },
       lastCheckinAt: new Date(now - hours(6)).toISOString(),
+      checkedInToday: true,
       createdAt: new Date(now - days(5)).toISOString(),
       updatedAt: new Date(now - 12_000).toISOString(),
     },
@@ -379,6 +380,7 @@ function defaultAccounts(): Account[] {
         ],
       },
       lastCheckinAt: new Date(now - days(1) - hours(2)).toISOString(),
+      checkedInToday: false,
       createdAt: new Date(now - days(11)).toISOString(),
       updatedAt: new Date(now - minutes(26)).toISOString(),
     },
@@ -391,6 +393,7 @@ function defaultAccounts(): Account[] {
       tokenExpiresAt: new Date(now - hours(3)).toISOString(),
       credits: null,
       lastCheckinAt: null,
+      checkedInToday: false,
       createdAt: new Date(now - days(20)).toISOString(),
       updatedAt: new Date(now - hours(3)).toISOString(),
     },
@@ -575,6 +578,7 @@ function applyCreditRefresh(account: Account): void {
 function applyCheckin(account: Account): void {
   const checkedAt = nowIso()
   account.lastCheckinAt = checkedAt
+  account.checkedInToday = true
   account.updatedAt = checkedAt
   appendCheckinLog(account.id, 'checkin', 'ok', '签到成功 +5 积分')
 }
@@ -1324,6 +1328,23 @@ function handleRequest(request: MockRequest): MockResult {
 
   if (path === '/api/checkin/logs' && method === 'GET') {
     return handleListCheckinLogs(url.searchParams)
+  }
+
+  if (path === '/api/checkin/status' && method === 'GET') {
+    return {
+      status: 200,
+      body: {
+        accounts: state.accounts.map((account) => ({
+          accountId: account.id,
+          variant: account.variant,
+          checkedInToday: Boolean(account.checkedInToday),
+          supported: account.variant === 'cn',
+          source: 'upstream',
+          message: account.variant === 'cn' ? '' : '国际版无签到体系',
+        })),
+        probedAt: nowIso(),
+      },
+    }
   }
 
   if (path === '/api/clients' && method === 'GET') {

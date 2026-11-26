@@ -147,7 +147,12 @@ def billing_headers(variant: str, secrets: dict | None = None) -> dict[str, str]
 
 def billing_paths(variant: str, kind: str) -> list[str]:
     """billing 路径候选。两边顺序相反（国际版无 `/v2` 优先），照参考实现。"""
-    suffix = {'user-resource': 'get-user-resource', 'daily-checkin': 'daily-checkin'}[kind]
+    suffix = {
+        'user-resource': 'get-user-resource',
+        'daily-checkin': 'daily-checkin',
+        'checkin-activity-status': 'checkin-activity-status',
+        'checkin-status': 'checkin-status',
+    }[kind]
     if variant == AI:
         return [f'/billing/meter/{suffix}', f'/v2/billing/meter/{suffix}']
     return [f'/v2/billing/meter/{suffix}']

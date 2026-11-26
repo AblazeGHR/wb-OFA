@@ -303,3 +303,82 @@ def test_accounts_rename_json(use_api, capsys) -> None:
     use_api(FakeApi({('PATCH', '/api/accounts/acc_01H'): renamed}))
     assert cli.main(['accounts', 'rename', 'acc_01H', '新昵称', '--json']) == cli.EXIT_OK
     assert json.loads(capsys.readouterr().out)['nickname'] == '新昵称'
+
+
+EXPORT_PAYLOAD = {
+    'version': 1,
+    'exportedAt': '2026-11-26T12:00:00+08:00',
+    'accounts': [
+        {'variant': 'cn', 'uid': 'u-11111111', 'nickname': '甲', 'tokenExpiresAt': None}
+    ],
+}
+
+
+def test_cli_accounts_export_requires_confirm(use_api, tmp_path, capsys) -> None:
+    fake = use_api(FakeApi({}))
+    out = tmp_path / 'export.json'
+    assert (
+        cli.main(['accounts', 'export', '--out', str(out), '--with-secrets']) == cli.EXIT_ERROR
+    )
+    assert fake.calls == []
+    assert 'confirm' in capsys.readouterr().err
+
+
+def test_cli_accounts_export_writes_file(use_api, tmp_path, capsys) -> None:
+    use_api(FakeApi({('GET', '/api/accounts/export?includeSecrets=false&confirm=false'): EXPORT_PAYLOAD}))
+    out = tmp_path / 'nested' / 'export.json'
+    assert cli.main(['accounts', 'export', '--out', str(out)]) == cli.EXIT_OK
+    assert json.loads(out.read_text(encoding='utf-8')) == EXPORT_PAYLOAD
+    assert '1 个账号' in capsys.readouterr().out
+
+
+def test_cli_accounts_export_with_secrets(use_api, tmp_path) -> None:
+    fake = use_api(
+        FakeApi({('GET', '/api/accounts/export?includeSecrets=true&confirm=true'): EXPORT_PAYLOAD})
+    )
+    out = tmp_path / 'export.json'
+    assert (
+        cli.main(['accounts', 'export', '--out', str(out), '--with-secrets', '--confirm'])
+        == cli.EXIT_OK
+    )
+    assert fake.calls[0][1].endswith('includeSecrets=true&confirm=true')
+
+
+IMPORT_RESULT = {
+    'dryRun': True,
+    'overwrite': False,
+    'results': [
+        {'index': 0, 'status': 'create', 'reason': '', 'accountId': None, 'variant': 'cn', 'uidMasked': 'u***1111'},
+        {'index': 1, 'status': 'invalid', 'reason': '缺少 uid', 'accountId': None, 'variant': 'cn', 'uidMasked': ''},
+    ],
+    'summary': {'create': 1, 'update': 0, 'skip': 0, 'invalid': 1},
+}
+
+
+def test_cli_accounts_import_dry_run(use_api, tmp_path, capsys) -> None:
+    source = tmp_path / 'import.json'
+    source.write_text(json.dumps({'accounts': [{'variant': 'cn', 'uid': 'u-1'}]}), encoding='utf-8')
+    fake = use_api(FakeApi({('POST', '/api/accounts/import'): IMPORT_RESULT}))
+    assert cli.main(['accounts', 'import', '--file', str(source)]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert '预检' in out
+    assert 'create=1' in out
+    assert '缺少 uid' in out
+    assert fake.calls == [('POST', '/api/accounts/import')]
+
+
+def test_cli_accounts_import_apply(use_api, tmp_path, capsys) -> None:
+    source = tmp_path / 'import.json'
+    source.write_text(json.dumps({'accounts': []}), encoding='utf-8')
+    result = dict(IMPORT_RESULT, dryRun=False)
+    use_api(FakeApi({('POST', '/api/accounts/import'): result}))
+    assert cli.main(['accounts', 'import', '--file', str(source), '--apply']) == cli.EXIT_OK
+    assert '实际导入' in capsys.readouterr().out
+
+
+def test_cli_accounts_import_bad_file(use_api, tmp_path, capsys) -> None:
+    use_api(FakeApi({}))
+    bad = tmp_path / 'bad.json'
+    bad.write_text('not json', encoding='utf-8')
+    assert cli.main(['accounts', 'import', '--file', str(bad)]) == cli.EXIT_ERROR
+    assert 'JSON' in capsys.readouterr().err

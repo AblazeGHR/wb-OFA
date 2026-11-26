@@ -11,7 +11,15 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from ..ids import now_iso
-from ..models import Account, AccountRenameRequest, AccountsResponse, DeleteAccountResponse, JobAccepted
+from ..models import (
+    Account,
+    AccountRenameRequest,
+    AccountsImportRequest,
+    AccountsResponse,
+    DeleteAccountResponse,
+    JobAccepted,
+)
+from ..accounts.transfer import MAX_IMPORT_ACCOUNTS, AccountTransferService
 from ..runtime import Runtime
 from .deps import get_runtime
 from .errors import ApiError
@@ -73,6 +81,41 @@ async def refresh_all_credits(runtime: Runtime = Depends(get_runtime)) -> JSONRe
         accounts=[account['id'] for account in accounts],
     )
     return JSONResponse(status_code=202 if created else 200, content={'jobId': job_id})
+
+
+@router.get('/export')
+def export_accounts(
+    includeSecrets: bool = False,  # noqa: N803 - 契约字段名
+    confirm: bool = False,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """导出账号。默认仅元数据；带 secrets 必须 `confirm=true`（等同明文密码）。"""
+    if includeSecrets and not confirm:
+        raise ApiError(
+            400,
+            'confirm_required',
+            '导出 secrets 等同明文密码，必须同时传 confirm=true；仅限本机保存',
+        )
+    return AccountTransferService(runtime.store).export_accounts(include_secrets=includeSecrets)
+
+
+@router.post('/import')
+def import_accounts(
+    payload: AccountsImportRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """导入账号（默认 dry-run）。apply 时走 upsert_login，单次最多 500 条。"""
+    if len(payload.accounts) > MAX_IMPORT_ACCOUNTS:
+        raise ApiError(
+            422,
+            'invalid_request',
+            f'单次最多导入 {MAX_IMPORT_ACCOUNTS} 个账号（收到 {len(payload.accounts)}）',
+        )
+    return AccountTransferService(runtime.store).import_accounts(
+        payload.accounts,
+        dry_run=payload.dryRun,
+        overwrite=payload.overwrite,
+    )
 
 
 @router.get('/{account_id}', response_model=Account)

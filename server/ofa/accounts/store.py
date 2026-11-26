@@ -137,6 +137,16 @@ class AccountStore:
     def count(self) -> int:
         return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
 
+    def find_id_by_uid(self, variant: str, uid: str) -> str | None:
+        """按 (variant, uid) 查账号 id（导入判重；不落明文 uid）。"""
+        if not uid:
+            return None
+        row = self.db.query_one(
+            'SELECT id FROM accounts WHERE variant = ? AND uid_hash = ?',
+            (variant, uid_hash(variant, uid)),
+        )
+        return None if row is None else str(row['id'])
+
     def rename(self, account_id: str, nickname: str) -> bool:
         """改昵称（只动 nickname/updated_at）；账号不存在返回 False。"""
         with self.db.write() as conn:

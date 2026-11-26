@@ -13,6 +13,7 @@ import json
 import sys
 import time
 import webbrowser
+from pathlib import Path
 from typing import Any, Sequence
 
 import httpx
@@ -236,6 +237,63 @@ def cmd_accounts_remove(args: argparse.Namespace, settings: Settings, as_json: b
         _print_json(result)
     else:
         print(f"已删除账号 {result.get('id')}")
+    return EXIT_OK
+
+
+def cmd_accounts_export(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    if args.with_secrets and not args.confirm:
+        print('错误：--with-secrets 必须同时给 --confirm（导出内容等同明文密码）', file=sys.stderr)
+        return EXIT_ERROR
+    query = (
+        f'includeSecrets={str(bool(args.with_secrets)).lower()}'
+        f'&confirm={str(bool(args.confirm)).lower()}'
+    )
+    with ApiClient(settings) as api:
+        payload = api.get(f'/api/accounts/export?{query}')
+    path = Path(args.out).expanduser()
+    if path.parent and not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    count = len(payload.get('accounts') or [])
+    if as_json:
+        _print_json({'path': str(path), 'count': count, 'withSecrets': bool(args.with_secrets)})
+    else:
+        note = '（含明文凭据，仅限本机保存）' if args.with_secrets else ''
+        print(f'已导出 {count} 个账号到 {path}{note}')
+    return EXIT_OK
+
+
+def cmd_accounts_import(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    path = Path(args.file).expanduser()
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except OSError as exc:
+        print(f'无法读取文件：{exc}', file=sys.stderr)
+        return EXIT_ERROR
+    except ValueError:
+        print('文件不是合法 JSON', file=sys.stderr)
+        return EXIT_ERROR
+    accounts = raw.get('accounts') if isinstance(raw, dict) else raw
+    if not isinstance(accounts, list):
+        print('文件缺少 accounts 数组', file=sys.stderr)
+        return EXIT_ERROR
+    with ApiClient(settings) as api:
+        result = api.post(
+            '/api/accounts/import',
+            {'accounts': accounts, 'dryRun': not args.apply},
+        )
+    if as_json:
+        _print_json(result)
+        return EXIT_OK
+    summary = result.get('summary') or {}
+    mode = '实际导入' if args.apply else '预检（dry-run，未写库）'
+    print(
+        f'{mode}：create={summary.get("create", 0)} update={summary.get("update", 0)} '
+        f'skip={summary.get("skip", 0)} invalid={summary.get("invalid", 0)}'
+    )
+    for item in result.get('results') or []:
+        if item.get('status') in ('invalid', 'skip') and item.get('reason'):
+            print(f"  #{item.get('index')} {item.get('status')}: {item.get('reason')}")
     return EXIT_OK
 
 
@@ -829,6 +887,15 @@ def build_parser() -> argparse.ArgumentParser:
     rename.add_argument('account_id', help='账号 id（acc_...）')
     rename.add_argument('nickname', help='新昵称（1..40 字符）')
 
+    export_cmd = accounts_sub.add_parser('export', help='导出账号（默认仅元数据）')
+    export_cmd.add_argument('--out', required=True, help='输出 JSON 文件路径')
+    export_cmd.add_argument('--with-secrets', action='store_true', help='包含明文凭据（危险）')
+    export_cmd.add_argument('--confirm', action='store_true', help='确认导出明文凭据')
+
+    import_cmd = accounts_sub.add_parser('import', help='导入账号（默认 dry-run）')
+    import_cmd.add_argument('--file', required=True, help='导入 JSON 文件路径')
+    import_cmd.add_argument('--apply', action='store_true', help='真正写库（缺省只预检）')
+
     credits = accounts_sub.add_parser('credits', help='刷新并查看积分')
     credits.add_argument('target', help='账号 id 或 all')
 
@@ -898,6 +965,8 @@ _HANDLERS = {
     ('accounts', 'login'): cmd_accounts_login,
     ('accounts', 'remove'): cmd_accounts_remove,
     ('accounts', 'rename'): cmd_accounts_rename,
+    ('accounts', 'export'): cmd_accounts_export,
+    ('accounts', 'import'): cmd_accounts_import,
     ('accounts', 'credits'): cmd_accounts_credits,
     ('accounts', 'checkin'): cmd_accounts_checkin,
     ('tasks', 'list'): cmd_tasks_list,

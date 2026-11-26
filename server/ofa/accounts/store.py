@@ -137,6 +137,15 @@ class AccountStore:
     def count(self) -> int:
         return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
 
+    def rename(self, account_id: str, nickname: str) -> bool:
+        """改昵称（只动 nickname/updated_at）；账号不存在返回 False。"""
+        with self.db.write() as conn:
+            cursor = conn.execute(
+                'UPDATE accounts SET nickname = ?, updated_at = ? WHERE id = ?',
+                (nickname, now_iso(), account_id),
+            )
+            return cursor.rowcount > 0
+
     def list_gateway_accounts(self) -> list[dict[str, Any]]:
         """网关选号用的轻量快照：不解密凭据、不含 token。
 

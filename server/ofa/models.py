@@ -113,6 +113,10 @@ class DeleteAccountResponse(BaseModel):
     id: str
 
 
+class AccountRenameRequest(BaseModel):
+    nickname: str
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from ..ids import now_iso
-from ..models import Account, AccountsResponse, DeleteAccountResponse, JobAccepted
+from ..models import Account, AccountRenameRequest, AccountsResponse, DeleteAccountResponse, JobAccepted
 from ..runtime import Runtime
 from .deps import get_runtime
 from .errors import ApiError
@@ -79,6 +79,25 @@ async def refresh_all_credits(runtime: Runtime = Depends(get_runtime)) -> JSONRe
 def get_account(account_id: str, runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]:
     account = runtime.store.get_public(account_id)
     if account is None:
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    return account
+
+
+@router.patch('/{account_id}', response_model=Account)
+def rename_account(
+    account_id: str,
+    payload: AccountRenameRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """改昵称：1..40 字符（去首尾空白），写库并留 audit。"""
+    nickname = payload.nickname.strip()
+    if not 1 <= len(nickname) <= 40:
+        raise ApiError(422, 'invalid_request', '昵称长度必须在 1..40 个字符之间（去空白后）')
+    if not runtime.store.rename(account_id, nickname):
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    runtime.store.audit('account.rename', target=account_id, detail={'nickname': nickname})
+    account = runtime.store.get_public(account_id)
+    if account is None:  # pragma: no cover - rename 成功即存在
         raise ApiError(404, 'account_not_found', '账号不存在')
     return account
 

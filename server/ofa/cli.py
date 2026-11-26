@@ -239,6 +239,16 @@ def cmd_accounts_remove(args: argparse.Namespace, settings: Settings, as_json: b
     return EXIT_OK
 
 
+def cmd_accounts_rename(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        account = api.request('PATCH', f'/api/accounts/{args.account_id}', {'nickname': args.nickname})
+    if as_json:
+        _print_json(account)
+    else:
+        print(f"已改名 {account.get('id')} -> {account.get('nickname')}")
+    return EXIT_OK
+
+
 def _wait_job(api: ApiClient, job_id: str, timeout: float = 180.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     job: dict[str, Any] = {}
@@ -815,6 +825,10 @@ def build_parser() -> argparse.ArgumentParser:
     remove = accounts_sub.add_parser('remove', help='删除账号')
     remove.add_argument('account_id', help='账号 id（acc_...）')
 
+    rename = accounts_sub.add_parser('rename', help='修改账号昵称')
+    rename.add_argument('account_id', help='账号 id（acc_...）')
+    rename.add_argument('nickname', help='新昵称（1..40 字符）')
+
     credits = accounts_sub.add_parser('credits', help='刷新并查看积分')
     credits.add_argument('target', help='账号 id 或 all')
 
@@ -883,6 +897,7 @@ _HANDLERS = {
     ('accounts', 'list'): cmd_accounts_list,
     ('accounts', 'login'): cmd_accounts_login,
     ('accounts', 'remove'): cmd_accounts_remove,
+    ('accounts', 'rename'): cmd_accounts_rename,
     ('accounts', 'credits'): cmd_accounts_credits,
     ('accounts', 'checkin'): cmd_accounts_checkin,
     ('tasks', 'list'): cmd_tasks_list,

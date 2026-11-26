@@ -51,6 +51,9 @@ class FakeApi:
     def delete(self, path: str):
         return self._handle('DELETE', path)
 
+    def request(self, method: str, path: str, body=None):
+        return self._handle(method, path)
+
     def close(self) -> None:
         return None
 
@@ -285,3 +288,18 @@ def test_serve_uses_settings_port(monkeypatch, settings, capsys) -> None:
     assert calls['port'] == 7999
     assert calls['host'] == '127.0.0.1'
     assert '7999' in capsys.readouterr().out
+
+
+def test_accounts_rename(use_api, capsys) -> None:
+    renamed = dict(ACCOUNT, nickname='新昵称')
+    fake = use_api(FakeApi({('PATCH', '/api/accounts/acc_01H'): renamed}))
+    assert cli.main(['accounts', 'rename', 'acc_01H', '新昵称']) == cli.EXIT_OK
+    assert fake.calls == [('PATCH', '/api/accounts/acc_01H')]
+    assert 'acc_01H' in capsys.readouterr().out
+
+
+def test_accounts_rename_json(use_api, capsys) -> None:
+    renamed = dict(ACCOUNT, nickname='新昵称')
+    use_api(FakeApi({('PATCH', '/api/accounts/acc_01H'): renamed}))
+    assert cli.main(['accounts', 'rename', 'acc_01H', '新昵称', '--json']) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out)['nickname'] == '新昵称'

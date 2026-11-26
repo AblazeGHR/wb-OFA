@@ -126,3 +126,12 @@ describe('本机页 · 401', () => {
     expect(screen.getByText(/无法探测客户端/)).toBeInTheDocument()
   })
 })
+
+describe('本机页 · accountIds', () => {
+  it('当前账号标签优先用 accountIds 映射昵称，多账号并列展示', async () => {
+    renderPage()
+
+    const ide = await screen.findByTestId('client-account-ide')
+    expect(ide).toHaveTextContent('Ablaze、Nova')
+  })
+})

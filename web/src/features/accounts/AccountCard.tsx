@@ -26,7 +26,7 @@ import {
   IconSparkle,
   IconTrash,
 } from '../../app/ui/icons'
-import { ClientIconGroup } from './ClientMarks'
+import { ClientIconGroup, probeHasAccount } from './ClientMarks'
 import { CreditPackageRow, CreditPackagesDialog } from './CreditPackages'
 import { RateLimitChip } from './RateLimitChip'
 import { sortedCreditPackages, statusTone } from './presentation'
@@ -111,7 +111,7 @@ export function AccountCard({
   const credits = account.credits
   const packages = sortedCreditPackages(credits)
   const visiblePackages = packages.filter((pkg) => pkg.remaining > 0).slice(0, 2)
-  const activeProbe = probes.find((probe) => probe.accountId === account.id)
+  const activeProbe = probes.find((probe) => probeHasAccount(probe, account.id))
   const attention = !credits || credits.stale || Boolean(credits.error)
 
   const total = formatCreditAmount(credits?.remaining)

@@ -44,11 +44,15 @@ export function findProbe(clients: ClientProbe[], target: ClientTarget): ClientP
   return clients.find((client) => client.target === target)
 }
 
-/** 卡片上“当前账号”：探测只给 OFA 账号 id，映射不到时展示 id 本身。 */
+/** 卡片上“当前账号”：优先用 accountIds（可多账号）映射昵称，旧字段兜底。 */
 export function currentAccountLabel(
   probe: ClientProbe | undefined,
   accountNames: Map<string, string>,
 ): string {
+  const ids = (probe?.accountIds ?? []).filter((id): id is string => Boolean(id))
+  if (ids.length > 0) {
+    return ids.map((id) => accountNames.get(id) ?? id).join('、')
+  }
   const accountId = probe?.accountId
   if (!accountId) return '未记录'
   return accountNames.get(accountId) ?? accountId

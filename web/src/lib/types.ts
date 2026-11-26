@@ -236,8 +236,10 @@ export interface ClientProbe {
   running: boolean
   /** false 表示当前平台拿不到进程状态，`running` 只是未知。 */
   runningKnown: boolean
-  /** OFA 账号 id；客户端本地只有 uid，无法可靠映射，通常为 null。 */
+  /** 单个当前账号 id（旧字段；真实后端常为 null）。 */
   accountId: string | null
+  /** 该客户端里探测到的全部 OFA 账号 id；优先用它判断“当前账号”。 */
+  accountIds?: string[]
   version: string | null
   /** 当前平台是否支持对该客户端切号。 */
   supported: boolean

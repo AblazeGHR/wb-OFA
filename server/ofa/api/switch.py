@@ -203,6 +203,34 @@ def enrich_link_suggestion(result: dict[str, Any]) -> None:
         suggestion['sourceSessionId'] = next(iter(source_ids))
 
 
+def _map_client_accounts(runtime: Runtime, client: dict[str, Any]) -> dict[str, Any]:
+    """把 sidecar 的 `accounts:[{variant,uidHash}]` 映射成 OFA accountId 列表。
+
+    - `uidHash = sha256("{variant}:{uid}")` 小写 hex，用账号库的 `uid_hash` 直接对表；
+    - 输出只含 `accountIds` 与 `accountId`（第一个匹配），**uidHash 不返回浏览器**；
+    - 旧 sidecar 没有 `accounts` 字段时原样返回，不添加空字段。
+    """
+    entries = client.get('accounts')
+    if not isinstance(entries, list):
+        return client
+    index = runtime.store.uid_index()
+    account_ids: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        variant = str(entry.get('variant') or '')
+        hashed = str(entry.get('uidHash') or '').lower()
+        if not variant or not hashed:
+            continue
+        account_id = index.get((variant, hashed))
+        if account_id and account_id not in account_ids:
+            account_ids.append(account_id)
+    mapped = {key: value for key, value in client.items() if key != 'accounts'}
+    mapped['accountIds'] = account_ids
+    mapped['accountId'] = account_ids[0] if account_ids else None
+    return mapped
+
+
 @router.get('/clients', response_model=ClientsResponse)
 async def get_clients(runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]:
     await runtime.sidecar_supervisor.ensure_ready()
@@ -213,8 +241,12 @@ async def get_clients(runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]
     clients = payload.get('clients')
     if not isinstance(clients, list):
         raise ApiError(502, 'sidecar_error', 'sidecar 返回的客户端列表格式异常')
+    mapped = [
+        _map_client_accounts(runtime, client) if isinstance(client, dict) else client
+        for client in clients
+    ]
     return {
-        'clients': clients,
+        'clients': mapped,
         'probedAt': payload.get('probedAt'),
         'sidecar': runtime.sidecar_status(),
     }

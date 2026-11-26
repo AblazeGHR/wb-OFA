@@ -126,6 +126,14 @@ class AccountStore:
     def get_row(self, account_id: str) -> Any:
         return self.db.query_one(f'SELECT {_ACCOUNT_COLUMNS} FROM accounts WHERE id = ?', (account_id,))
 
+    def uid_index(self) -> dict[tuple[str, str], str]:
+        """`(variant, uid_hash) → account_id`：给客户端探测回映射用。
+
+        只读；不解密凭据。同一 uid 在同一 variant 下唯一（唯一键保证）。
+        """
+        rows = self.db.query('SELECT id, variant, uid_hash FROM accounts')
+        return {(row['variant'], row['uid_hash']): row['id'] for row in rows}
+
     def count(self) -> int:
         return int(self.db.scalar('SELECT COUNT(*) FROM accounts') or 0)
 

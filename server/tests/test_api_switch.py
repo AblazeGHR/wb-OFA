@@ -261,3 +261,110 @@ async def test_sidecar_crash_keeps_main_service_alive(client, runtime) -> None:
     assert runtime.sidecar_status() == 'down'
     assert (await client.get('/api/health')).json()['sidecar'] == 'down'
     assert (await client.get('/api/accounts')).status_code == 200
+
+
+def _uid_hash(variant: str, uid: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(f'{variant}:{uid}'.encode('utf-8')).hexdigest()
+
+
+async def test_clients_maps_sidecar_uid_hash_to_account_ids(
+    client, seed_account
+) -> None:
+    cn = seed_account(uid='u-11111111', variant='cn', nickname='国内号')
+    ai = seed_account(uid='u-22222222', variant='ai', nickname='国际号')
+    body = {
+        'clients': [
+            {
+                'target': 'workbuddy',
+                'installed': True,
+                'accounts': [
+                    {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-11111111')},
+                    {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-99999999')},  # 未收录
+                ],
+            },
+            {
+                'target': 'ide',
+                'installed': True,
+                'accounts': [{'variant': 'ai', 'uidHash': _uid_hash('ai', 'u-22222222')}],
+            },
+        ],
+        'probedAt': '2026-11-26T00:00:00+08:00',
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients').mock(return_value=httpx.Response(200, json=body))
+        response = await client.get('/api/clients')
+
+    assert response.status_code == 200
+    clients = {item['target']: item for item in response.json()['clients']}
+    assert clients['workbuddy']['accountIds'] == [cn['id']]
+    assert clients['workbuddy']['accountId'] == cn['id']
+    assert clients['ide']['accountIds'] == [ai['id']]
+    assert clients['ide']['accountId'] == ai['id']
+    assert 'accounts' not in clients['workbuddy']
+    assert 'uidHash' not in response.text
+
+
+async def test_clients_maps_multiple_accounts_and_dedupes(client, seed_account) -> None:
+    first = seed_account(uid='u-11111111', variant='cn')
+    second = seed_account(uid='u-22222222', variant='cn')
+    hashed_first = _uid_hash('cn', 'u-11111111')
+    body = {
+        'clients': [
+            {
+                'target': 'workbuddy',
+                'installed': True,
+                'running': True,
+                'accounts': [
+                    {'variant': 'cn', 'uidHash': hashed_first},
+                    {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-22222222')},
+                    {'variant': 'cn', 'uidHash': hashed_first.upper()},  # 大写也应命中且去重
+                ],
+            }
+        ],
+        'probedAt': None,
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients').mock(return_value=httpx.Response(200, json=body))
+        response = await client.get('/api/clients')
+
+    item = response.json()['clients'][0]
+    assert item['accountIds'] == [first['id'], second['id']]
+    assert item['accountId'] == first['id']
+
+
+async def test_clients_no_match_keeps_account_id_null(client) -> None:
+    body = {
+        'clients': [
+            {
+                'target': 'workbuddy',
+                'installed': False,
+                'accounts': [{'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-40440440')}],
+            }
+        ]
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients').mock(return_value=httpx.Response(200, json=body))
+        response = await client.get('/api/clients')
+
+    item = response.json()['clients'][0]
+    assert item['accountIds'] == []
+    assert item['accountId'] is None
+    assert 'uidHash' not in response.text
+
+
+async def test_clients_without_accounts_field_unchanged(client) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients').mock(return_value=httpx.Response(200, json=CLIENTS_BODY))
+        response = await client.get('/api/clients')
+
+    assert response.status_code == 200
+    item = response.json()['clients'][0]
+    assert item['accountId'] is None
+    assert 'accountIds' not in item
+    assert item == CLIENTS_BODY['clients'][0]

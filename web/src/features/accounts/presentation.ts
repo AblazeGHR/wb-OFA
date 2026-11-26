@@ -35,8 +35,10 @@ function normalizedPackageStatus(value: CreditPackage['status']): string {
   return value === null || value === undefined ? '' : String(value).toLowerCase()
 }
 
-/** 后端给了可识别的字符串 status 就照用；否则按 7 天窗口从 expireAt 推导。 */
+/** 后端的布尔标记优先；没有标记时才看字符串枚举，最后才按 expireAt 推导。 */
 export function packageExpiryState(pkg: CreditPackage, nowMs: number): PackageExpiryState {
+  if (pkg.expired === true) return 'expired'
+  if (pkg.expiringSoon === true) return 'expiring'
   const status = normalizedPackageStatus(pkg.status)
   if (status === 'expired' || status === 'depleted') return 'expired'
   if (status === 'expiring' || status === 'expiring_soon') return 'expiring'
@@ -57,6 +59,15 @@ export function sortedCreditPackages(credits: Credits | null): CreditPackage[] {
       return leftExpire === rightExpire ? left.index - right.index : leftExpire - rightExpire
     })
     .map(({ pkg }) => pkg)
+}
+
+/** 已用积分：优先后端 used，缺失时按 capacity - remaining 兜底。 */
+export function packageUsed(pkg: CreditPackage): number {
+  if (typeof pkg.used === 'number' && Number.isFinite(pkg.used)) {
+    return Math.max(0, pkg.used)
+  }
+  if (!Number.isFinite(pkg.capacity) || !Number.isFinite(pkg.remaining)) return 0
+  return Math.max(0, pkg.capacity - pkg.remaining)
 }
 
 /** 积分包进度：remaining / capacity，夹在 0..100。 */

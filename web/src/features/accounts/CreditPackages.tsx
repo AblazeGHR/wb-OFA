@@ -3,7 +3,7 @@ import { formatCreditAmount, formatDateTime } from '../../lib/format'
 import type { CreditPackage } from '../../lib/types'
 import { Dialog } from '../../app/ui/Dialog'
 import { Button } from '../../app/ui/Button'
-import { packageExpiryState, packagePercent } from './presentation'
+import { packageExpiryState, packagePercent, packageUsed } from './presentation'
 
 function expiryLabel(pkg: CreditPackage, nowMs: number): string {
   if (packageExpiryState(pkg, nowMs) === 'expired') return '已到期'
@@ -26,18 +26,24 @@ export function CreditPackageRow({
   const percent = packagePercent(pkg)
   const label = typeof pkg.label === 'string' ? pkg.label.trim() || '积分包' : '积分包'
   const expiry = expiryLabel(pkg, nowMs)
+  const used = packageUsed(pkg)
 
   return (
     <div
       data-testid={`${testIdPrefix}-${index}`}
       data-state={state}
-      title={`${label} · 剩余 ${formatCreditAmount(pkg.remaining)} / ${formatCreditAmount(pkg.capacity)} · ${expiry}`}
+      title={`${label} · 剩余 ${formatCreditAmount(pkg.remaining)} / ${formatCreditAmount(pkg.capacity)} · 已用 ${formatCreditAmount(used)} · ${expiry}`}
     >
       <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 text-xs">
         <span className="rounded-lg bg-slate-100/80 px-2 py-1 font-medium tabular-nums text-slate-700 dark:bg-slate-800/80 dark:text-slate-200">
           {formatCreditAmount(pkg.remaining)} 积分
         </span>
-        <span className="truncate text-slate-500 dark:text-slate-400">{label}</span>
+        <span className="min-w-0">
+          <span className="block truncate text-slate-500 dark:text-slate-400">{label}</span>
+          <span className="block truncate text-[10px] text-slate-400 dark:text-slate-500">
+            已用 {formatCreditAmount(used)}
+          </span>
+        </span>
         <span
           className={cn(
             'whitespace-nowrap tabular-nums',

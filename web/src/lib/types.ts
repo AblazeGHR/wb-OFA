@@ -32,6 +32,12 @@ export interface CreditPackage {
    * 只有明确等于 expired/expiring 的字符串才参与判定，其余一律按 expireAt 推导。
    */
   status?: string | number | null
+  /** 已用积分；缺失时用 capacity - remaining 兜底。 */
+  used?: number | null
+  /** 后端判定的临期标记，优先于 expireAt 推导。 */
+  expiringSoon?: boolean | null
+  /** 后端判定的已过期标记，优先于 expireAt 推导。 */
+  expired?: boolean | null
 }
 
 /** 积分快照；契约允许 `credits` 整体为 null（从未查询）。 */

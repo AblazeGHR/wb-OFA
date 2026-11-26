@@ -133,6 +133,31 @@ describe('账号卡片 · 布局与积分包', () => {
     expect(within(first).getByText(/\d{2}-\d{2} \d{2}:\d{2}/)).toHaveClass('text-amber-600')
   })
 
+  it('积分包行与 tooltip 显示已用积分', () => {
+    const base = mockAccounts()[0]
+    const account: Account = {
+      ...base,
+      credits: {
+        ...base.credits!,
+        packages: [
+          {
+            remaining: 60,
+            capacity: 100,
+            used: 45,
+            expireAt: null,
+            label: '显式已用包',
+            status: 0,
+          },
+        ],
+      },
+    }
+    renderCard({ account })
+
+    const row = screen.getByTestId('credit-package-0')
+    expect(row).toHaveTextContent('已用 45')
+    expect(row.getAttribute('title')).toContain('已用 45')
+  })
+
   it('长期有效的积分包显示长期有效', () => {
     const base = mockAccounts()[0]
     const account: Account = {

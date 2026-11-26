@@ -135,8 +135,11 @@ async fn health() -> Json<Value> {
 }
 
 async fn clients(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    // 账号指纹只在「已启用鉴权」时返回：未启用时任何本机进程都能读 /clients，
+    // 等于把「哪个账号在哪个客户端登录」白送出去。
+    let include_accounts = state.security.auth_enabled();
     let probe = state.probe.clone();
-    let report = tokio::task::spawn_blocking(move || probe.probe())
+    let report = tokio::task::spawn_blocking(move || probe.probe(include_accounts))
         .await
         .map_err(|error| ApiError::internal(format!("客户端探测异常终止：{error}")))?;
     serde_json::to_value(report)

@@ -27,6 +27,7 @@ fn client(target: &'static str, installed: bool, running: bool, supported: bool)
         running,
         running_known: true,
         account_id: None,
+        accounts: Vec::new(),
         version: None,
         supported,
         detail: json!({ "fake": true }),
@@ -34,7 +35,7 @@ fn client(target: &'static str, installed: bool, running: bool, supported: bool)
 }
 
 impl ClientsProbe for FakeProbe {
-    fn probe(&self) -> ClientsReport {
+    fn probe(&self, _include_accounts: bool) -> ClientsReport {
         ClientsReport {
             clients: vec![
                 client("workbuddy", true, true, true),

@@ -299,6 +299,22 @@ pub fn mask_uid(uid: &str) -> String {
     format!("{}***{}", chars[0], tail)
 }
 
+/// 账号指纹：`sha256("{variant}:{uid}")` 的小写 hex。
+///
+/// **必须与主服务 `accounts.uid_hash` 逐字节一致**（`server/ofa/accounts/store.py` 的
+/// `sha256(f'{variant}:{uid}')`），前端才能拿它把「客户端本地登录的 uid」匹配到账号卡。
+/// 明文 uid 只在内存里参与哈希，绝不返回、绝不落日志。
+pub fn uid_hash(variant: &str, uid: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{variant}:{uid}").as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// 去掉 `Bearer ` 前缀（各客户端写回时不带前缀）。
 pub fn strip_bearer(token: &str) -> &str {
     let trimmed = token.trim();
@@ -550,6 +566,21 @@ mod tests {
         };
         let error = SwitchInput::from_request(request).unwrap_err();
         assert_eq!(error.0, crate::error::code::INVALID_REQUEST);
+    }
+
+    #[test]
+    fn uid_hash_matches_the_main_service_formula() {
+        // 固定向量：主服务 `uid_hash('cn', 'u-1')`。
+        assert_eq!(
+            uid_hash("cn", "u-1"),
+            "bda1b7b1b0313f776efe1673a0ac26431c71550771a6c912949636fb2c7fca75"
+        );
+        assert_eq!(
+            uid_hash("ai", "u-1"),
+            "b3f1ac6f488c19c6494d8dff1bad9c7fc0481a76687be01982dd9428913801ef"
+        );
+        // variant 参与哈希：同一 uid 在两档下指纹不同。
+        assert_ne!(uid_hash("cn", "u-1"), uid_hash("ai", "u-1"));
     }
 
     #[test]

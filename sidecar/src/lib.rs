@@ -29,7 +29,7 @@ pub mod win;
 pub use api::{router, AppState};
 pub use jobs::{Job, JobRuntime};
 pub use model::{AccountPayload, SwitchInput, SwitchOptions, SwitchRequest, Target};
-pub use probe::{ClientInfo, ClientsProbe, ClientsReport, DefaultProbe};
+pub use probe::{AccountTag, ClientInfo, ClientsProbe, ClientsReport, DefaultProbe};
 pub use sessions::{AccountRef, Client as SessionClient, CopyRequest, SessionDetail, SessionSummary};
 pub use switch::{CoreRunner, RunError, SwitchRunner};
 

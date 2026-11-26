@@ -787,7 +787,7 @@ fn sync_rejects_incomplete_requests_before_touching_files() {
 
 struct FakeProbe;
 impl ClientsProbe for FakeProbe {
-    fn probe(&self) -> ClientsReport {
+    fn probe(&self, _include_accounts: bool) -> ClientsReport {
         ClientsReport {
             clients: vec![ClientInfo {
                 target: "vscode",
@@ -795,6 +795,7 @@ impl ClientsProbe for FakeProbe {
                 running: false,
                 running_known: true,
                 account_id: None,
+                accounts: Vec::new(),
                 version: None,
                 supported: true,
                 detail: json!({}),

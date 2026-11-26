@@ -112,9 +112,41 @@ class BodyLimitMiddleware:
         await _too_large(limit, str(scope.get('path') or ''))(scope, receive, send)
 
 
+class StaticCacheMiddleware:
+    """静态资源缓存策略。
+
+    - `/assets/*` 是内容哈希文件名 → 一年 immutable；
+    - 其余 HTML（含 SPA 深链回退）→ `no-store`，避免浏览器缓存旧 index.html
+      引用已被重新构建删除的 chunk（实测会 404 并导致整页白屏）。
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
+        if scope.get('type') != 'http':
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get('path') or '')
+
+        async def send_with_cache(message: Message) -> None:
+            if message.get('type') == 'http.response.start':
+                headers = list(message.get('headers') or [])
+                ctype = next(
+                    (value for key, value in headers if key.lower() == b'content-type'), b''
+                )
+                if path.startswith('/assets/'):
+                    headers.append((b'cache-control', b'public, max-age=31536000, immutable'))
+                elif ctype.startswith(b'text/html'):
+                    headers.append((b'cache-control', b'no-store, must-revalidate'))
+                message = {**message, 'headers': headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache)
+
+
 class SecurityHeadersMiddleware:
     """给响应追加安全头（HTML 加 CSP；所有响应加 nosniff）。"""
-
     def __init__(self, app: Any) -> None:
         self.app = app
 

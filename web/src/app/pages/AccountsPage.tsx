@@ -7,7 +7,7 @@ import { formatRelative } from '../../lib/format'
 import type { Account, ClientTarget } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { AccountsSkeleton } from '../ui/Skeleton'
-import { IconAlert, IconCheck, IconGrid, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
+import { IconAlert, IconCheck, IconGrid, IconMonitor, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
 import { AccountCard } from '../../features/accounts/AccountCard'
 import { AccountTable } from '../../features/accounts/AccountTable'
 import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog'
@@ -50,6 +50,7 @@ export default function AccountsPage() {
   const [loginOpen, setLoginOpen] = useState(false)
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null)
   const [accountToSwitch, setAccountToSwitch] = useState<Account | null>(null)
+  const [switchOpen, setSwitchOpen] = useState(false)
   const refreshAll = useAccountJob('credits')
   const checkinAll = useAccountJob('checkin')
   const now = useNow()
@@ -175,6 +176,16 @@ export default function AccountsPage() {
 
           <Button
             variant="secondary"
+            onClick={() => setSwitchOpen(true)}
+            data-testid="switch-global"
+            title="选择账号与目标客户端进行切号"
+          >
+            <IconMonitor />
+            切换账号
+          </Button>
+
+          <Button
+            variant="secondary"
             loading={checkinAll.isRunning}
             disabled={accounts.length === 0}
             onClick={() => checkinAll.start()}
@@ -289,6 +300,7 @@ export default function AccountsPage() {
         accountId={accountToSwitch?.id}
         onClose={() => setAccountToSwitch(null)}
       />
+      <SwitchDialog open={switchOpen} onClose={() => setSwitchOpen(false)} />
     </div>
   )
 }

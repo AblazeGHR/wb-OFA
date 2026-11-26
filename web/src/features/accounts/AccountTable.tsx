@@ -130,9 +130,15 @@ function AccountTableRow({ account, onDelete }: RowProps) {
           size="sm"
           variant="ghost"
           loading={checkin.isRunning}
-          aria-label={`签到 ${account.nickname || account.id}`}
-          title="立即签到"
+          disabled={account.checkedInToday}
+          aria-label={
+            account.checkedInToday
+              ? `${account.nickname || account.id} 今日已签到`
+              : `签到 ${account.nickname || account.id}`
+          }
+          title={account.checkedInToday ? '今日已签到，无需重复签到' : '立即签到'}
           data-testid={`checkin-${account.id}`}
+          data-checked-in={account.checkedInToday ? 'true' : 'false'}
           onClick={() => checkin.start(account.id)}
         >
           {checkin.isRunning ? <IconSpinner /> : <IconCheck />}

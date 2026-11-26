@@ -27,7 +27,7 @@ from .api import switch as switch_api
 from .api.deps import require_admin
 from .api.errors import ApiError, install_exception_handlers
 from .config import Settings
-from .middleware import BodyLimitMiddleware, SecurityHeadersMiddleware
+from .middleware import BodyLimitMiddleware, SecurityHeadersMiddleware, StaticCacheMiddleware
 from .gateway import admin as gateway_settings_admin
 from .gateway import router as gateway_router
 from .runtime import Runtime
@@ -69,6 +69,8 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
         gateway_limit=resolved.max_gateway_body_bytes,
     )
     app.add_middleware(SecurityHeadersMiddleware)
+    # 静态缓存策略：哈希资源 immutable，index.html no-store（防止旧 chunk 404 白屏）。
+    app.add_middleware(StaticCacheMiddleware)
 
     guarded = [Depends(require_admin)]
     app.include_router(health_api.router, prefix='/api', dependencies=guarded)

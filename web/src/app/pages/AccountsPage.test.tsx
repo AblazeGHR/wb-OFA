@@ -191,6 +191,8 @@ describe('账号页 · 删除', () => {
 
 describe('账号页 · 签到', () => {
   it('单账号签到走单账号接口并在卡片上显示进度', async () => {
+    const account = { ...mockAccounts()[0], checkedInToday: false, lastCheckinAt: null }
+    resetMock({ enabled: true, latencyMs: 0, accounts: [account] })
     renderAccountsPage()
 
     const card = await screen.findByTestId('account-card-acc_mock_cn_01')
@@ -239,13 +241,15 @@ describe('账号页 · 签到', () => {
 })
 
 describe('账号页 · 切换入口', () => {
-  it('卡片上的切换入口预填该账号并默认 workbuddy', async () => {
+  it('页头“切换账号”打开全局弹窗，默认选中第一个账号与 workbuddy', async () => {
     renderAccountsPage()
 
-    await screen.findByTestId('account-card-acc_mock_ai_01')
-    fireEvent.click(screen.getByTestId('switch-acc_mock_ai_01'))
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    expect(screen.queryByTestId('switch-acc_mock_cn_01')).not.toBeInTheDocument()
 
-    expect(await screen.findByTestId('switch-account')).toHaveValue('acc_mock_ai_01')
+    fireEvent.click(screen.getByTestId('switch-global'))
+
+    expect(await screen.findByTestId('switch-account')).toHaveValue('acc_mock_cn_01')
     expect(screen.getByTestId('switch-target')).toHaveValue('workbuddy')
   })
 })

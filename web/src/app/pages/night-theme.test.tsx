@@ -64,7 +64,7 @@ describe('夜晚主题 · 账号页', () => {
     const card = await screen.findByTestId('account-card-acc_mock_cn_01')
     expectDarkClasses(card, ['dark:bg-slate-900', 'dark:border-slate-800'])
     expectDarkClasses(screen.getByRole('heading', { name: 'Ablaze' }), ['dark:text-slate-100'])
-    expectDarkClasses(screen.getByTestId('switch-acc_mock_cn_01'), ['dark:border-slate-800'])
+    expectDarkClasses(screen.getByTestId('switch-global'), ['dark:border-slate-800'])
     expect(screen.getByTestId('accounts-cards').className).toContain('lg:grid-cols-2')
   })
 })

@@ -19,7 +19,6 @@ import {
   IconArrowRight,
   IconCheck,
   IconClock,
-  IconMonitor,
   IconMore,
   IconRefresh,
   IconSpinner,
@@ -61,19 +60,23 @@ function MenuItem({
   onClick,
   tone = 'default',
   testId,
+  disabled = false,
 }: {
   children: ReactNode
   onClick: () => void
   tone?: 'default' | 'danger'
   testId?: string
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       data-testid={testId}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
         'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+        'disabled:cursor-not-allowed disabled:opacity-45',
         tone === 'danger'
           ? 'text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10'
           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100',
@@ -220,12 +223,13 @@ export function AccountCard({
                   刷新积分
                 </MenuItem>
                 <MenuItem
+                  disabled={account.checkedInToday}
                   onClick={() => {
                     closeMenu()
-                    checkin.start(account.id)
+                    if (!account.checkedInToday) checkin.start(account.id)
                   }}
                 >
-                  立即签到
+                  {account.checkedInToday ? '今日已签到' : '立即签到'}
                 </MenuItem>
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <MenuItem
@@ -369,18 +373,6 @@ export function AccountCard({
         <footer className="flex items-center gap-1.5 rounded-b-2xl border-t border-slate-100 px-5 py-3 dark:border-slate-800">
           <Button
             size="sm"
-            variant="secondary"
-            className="rounded-full"
-            onClick={() => onSwitch(account)}
-            aria-label={`切换账号到 ${displayName}`}
-            title="切换账号（可选复制会话/重启）"
-            data-testid={`switch-${account.id}`}
-          >
-            <IconMonitor />
-            切换账号
-          </Button>
-          <Button
-            size="sm"
             variant="ghost"
             loading={refresh.isRunning}
             onClick={() => refresh.start(account.id)}
@@ -393,9 +385,12 @@ export function AccountCard({
             size="sm"
             variant="ghost"
             loading={checkin.isRunning}
+            disabled={account.checkedInToday}
             onClick={() => checkin.start(account.id)}
-            aria-label={account.checkedInToday ? `${displayName} 今日已签到` : `签到 ${displayName}`}
-            title={account.checkedInToday ? '今日已签到（重复执行是幂等的）' : '立即签到'}
+            aria-label={
+              account.checkedInToday ? `${displayName} 今日已签到` : `签到 ${displayName}`
+            }
+            title={account.checkedInToday ? '今日已签到，无需重复签到' : '立即签到'}
             data-testid={`checkin-${account.id}`}
             data-checked-in={account.checkedInToday ? 'true' : 'false'}
           >

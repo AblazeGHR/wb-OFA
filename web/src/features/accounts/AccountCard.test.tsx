@@ -285,12 +285,15 @@ describe('账号卡片 · 客户端图标', () => {
     expect(screen.getByTestId('client-mark-ide')).not.toHaveAttribute('data-busy')
   })
 
-  it('底部保留切换/签到/删除入口', () => {
+  it('底部不再放切换按钮，切换入口收进更多菜单', () => {
     const onSwitch = vi.fn()
     const onDelete = vi.fn()
     renderCard({ onSwitch, onDelete })
 
-    fireEvent.click(screen.getByTestId('switch-acc_mock_cn_01'))
+    expect(screen.queryByTestId('switch-acc_mock_cn_01')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('account-menu-acc_mock_cn_01'))
+    fireEvent.click(screen.getByTestId('menu-switch-acc_mock_cn_01'))
     expect(onSwitch).toHaveBeenCalledTimes(1)
 
     expect(screen.getByTestId('checkin-acc_mock_cn_01')).toBeInTheDocument()
@@ -301,12 +304,17 @@ describe('账号卡片 · 客户端图标', () => {
 })
 
 describe('账号卡片 · 签到状态与当前客户端', () => {
-  it('今日已签到显示绿色徽标，签到按钮带 checked 标记', () => {
+  it('今日已签到显示绿色徽标，签到按钮不可再点', () => {
     const account: Account = { ...mockAccounts()[0], checkedInToday: true }
     renderCard({ account })
 
     expect(screen.getByTestId('checked-in-acc_mock_cn_01')).toHaveTextContent('今日已签到')
     expect(screen.getByTestId('checkin-acc_mock_cn_01')).toHaveAttribute('data-checked-in', 'true')
+    expect(screen.getByTestId('checkin-acc_mock_cn_01')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('account-menu-acc_mock_cn_01'))
+    expect(screen.getByTestId('menu-switch-acc_mock_cn_01')).toBeInTheDocument()
+    expect(screen.queryByText('立即签到')).not.toBeInTheDocument()
   })
 
   it('未签到不显示今日徽标', () => {

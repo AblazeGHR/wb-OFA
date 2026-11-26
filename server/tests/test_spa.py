@@ -67,6 +67,21 @@ async def test_assets_and_root_files_are_served(make_app, settings) -> None:
         assert favicon.content == b'fake-ico'
 
 
+async def test_cache_headers_protect_spa_shell(make_app, settings) -> None:
+    """index/深链不缓存，哈希资源长缓存：避免旧 index 引用已删除 chunk 导致白屏。"""
+    make_dist(settings)
+    app, _ = make_app(settings)
+    async with async_client(app) as client:
+        for path in ('/', '/accounts', '/sessions'):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert 'no-store' in response.headers['cache-control'], path
+
+        asset = await client.get('/assets/app.js')
+        assert asset.status_code == 200
+        assert 'immutable' in asset.headers['cache-control']
+
+
 async def test_path_traversal_is_rejected(make_app, settings) -> None:
     make_dist(settings)
     app, _ = make_app(settings)

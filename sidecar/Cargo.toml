@@ -30,11 +30,11 @@ uuid = { version = "1", features = ["v4", "v5"] }
 dirs = "5"
 # 会话同步的逐条摘要/基线（跨进程稳定，不能用心跳式 DefaultHasher）。
 sha2 = "0.10"
+# CLI 登录态是 JWT：只在内存里解第二段 payload（不验签、不打印）。
+base64 = "0.22"
 # 会话探测/复制直接读写客户端 SQLite（WorkBuddy workbuddy.db）；版本与 core 保持一致，
 # bundled 让构建不依赖系统 sqlite3。
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-# 测试夹具：生成 Chromium Local State 的 `os_crypt.encrypted_key`（DPAPI 保护后 base64）。
-base64 = "0.22"

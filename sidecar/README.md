@@ -14,7 +14,7 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | `{"ok":true,"coreVersion":"0.1.57"}` |
-| GET | `/clients` | 五端探测：`{"clients":[...],"probedAt":"..."}` |
+| GET | `/clients` | 五端探测：`{"clients":[...],"probedAt":"..."}`（含 `accounts` 当前账号指纹） |
 | POST | `/switch` | `202 {"jobId":"job_..."}`；冲突 `409 switch_in_progress` |
 | GET | `/jobs/{id}` | 任务进度/结果；不存在 `404 job_not_found` |
 | GET | `/sessions` | 会话枚举（`client=workbuddy\|ide`） |
@@ -58,12 +58,45 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
   "installed": true,
   "running": false,
   "runningKnown": true,      // false = 当前平台无法探测运行态（此时 running 只代表未知）
-  "accountId": null,         // 客户端本地只有自己的 uid，无法映射到 OFA 账号 id
+  "accountId": null,         // 兼容字段，恒为 null（客户端本地只有自己的 uid）
+  "accounts": [              // 客户端本地已登录账号的指纹；未启用鉴权时恒为空数组
+    { "variant": "cn", "uidHash": "bda1b7b1…" }
+  ],
   "version": "5.5.3",        // 能便宜拿到才给（见 §2 版本来源）
   "supported": true,         // 当前平台是否支持对该端切号
   "detail": { /* 分档位 / 分产品的明细 */ }
 }
 ```
+
+### 1.1 当前账号指纹（`accounts`）
+
+前端要在账号卡上给「当前启用端」打绿勾，需要把客户端里登录的 uid 对上 OFA 账号。
+客户端只暴露自己的 uid，所以 sidecar 返回**指纹**而不是 uid：
+
+```text
+uidHash = sha256("<variant>:<uid>") 的小写 hex
+```
+
+**算法必须与主服务 `accounts.uid_hash` 完全一致**（`server/ofa/accounts/store.py`：
+`sha256(f'{variant}:{uid}')`），否则前端一个都匹配不上。明文 uid 只在 sidecar 内存里参与
+哈希，**绝不返回、绝不落日志**（`detail.variants[].uidMasked` 保持原样）。
+
+只在**启用 `OFA_SIDECAR_TOKEN` 鉴权**（请求已通过 `X-OFA-Sidecar-Token`）时填充；
+未启用时 `accounts` 恒为 `[]`——否则本机任何进程都能把「账号 → 客户端」的映射读走。
+
+各端判定依据：
+
+| target | 来源 | variant 判定 | 说明 |
+|---|---|---|---|
+| `workbuddy` | 两个登录态文件（cn / ai）里的 `account.uid`，要求 `auth.accessToken` 非空 | 文件本身 | 两档各自登录时各一条，最多两条 |
+| `cli` | `~/.codebuddy/settings.json` 的 `env.CODEBUDDY_AUTH_TOKEN`（JWT） | payload `iss` 含 `codebuddy.cn` → `cn`，含 `workbuddy.ai` → `ai` | **不验签**，只解第二段（base64url）；解不开 / 缺 `sub` / 域不认识 → 空 |
+| `ide` | 会话树 `<数据根>/<uid>/CodeBuddyIDE/<uid>/history`（按目录 mtime 取最近活跃的一个 uid） | 唯一「已登录」档位 → 唯一「运行中」档位 → 唯一「已安装」档位；不唯一 → 空 | 两个 IDE 共用一棵会话树，档位只在加密 secret 里，不解密就只能按上述顺序推 |
+| `vscode` | 会话树 `<数据根>/<uid>/VSCode/<uid>/history`（同一套 mtime 规则） | 插件缓存（`state.vscdb` 的 `Tencent-Cloud.coding-copilot`，**非密**）里只出现 `workbuddy.ai` → `ai`；只出现 `codebuddy.cn` → `cn`；都出现/都没有 → 空 | CN 与国际版共用同一 extension id 与 secret key；插件未登录时不返回 |
+| `jetbrains` | 无便宜来源 | — | 恒为 `[]`（不猜） |
+
+已知局限：`ide` 两档同时登录且都在运行时无法区分（返回空）；`vscode` 的缓存域名是
+启发式（插件更新后字段名可能变化，最坏情况是返回空）；`cli` 的 JWT `iss` 格式若变化同样
+退化为空。以上都只影响绿勾，不影响切号与会话功能。
 
 ## 2. 支持的 target（Windows 全绿）
 
@@ -318,6 +351,9 @@ CARGO_HOME=E:/rust/cargo cargo test
 
 - `src/**` 单元测试：目标解析、账号体映射、uid 掩码、脱敏、任务序列化、闸门互斥、
   命令行参数、JetBrains XML 转义/序列化、版本探测、`all` 扇出顺序。
+- `tests/accounts.rs`：`/clients` 的账号指纹：未启用鉴权时 `accounts` 为空且不读本地 uid、
+  启用鉴权后正确返回 `variant`/`uidHash`、响应不含明文 uid、`accountId` 仍为 `null`、
+  鉴权失败时**不触发探测**、`/health` 免鉴权且不含账号数据。
 - `tests/http_api.rs`：`/health`、`/clients`、请求体解析、并发 409、结构化失败、
   日志无 token。全部注入假探测器 / 假执行器。
 - `tests/switch_core.rs`：WorkBuddy / CLI 走真实 core 代码，用 **`WB_SWITCH_HOME`**
@@ -368,6 +404,11 @@ CARGO_HOME=E:/rust/cargo cargo test
    - 同步只做「整段消息序列的前缀追加 / 整段覆盖」：不做逐条三方合并（真三方合并需要
      基线快照，主服务目前只存摘要）、不做冲突行级 diff、不做多副本扇出（一次一个目标）。
    - 同步不校验 `link.copies[].updatedAt`（只作展示字段），也不校验 link 的档位一致性。
+7. **`accounts` 的判定是启发式**：`ide` 依赖「哪个档位更可能在用」，`vscode` 依赖插件缓存的
+   非密域名；两者都只影响前端绿勾，判定不出就返回空（宁可不标，也不把指纹算到别的账号上）。
+   `jetbrains` 没有便宜的本地 uid 来源，恒为空。
+8. **`accounts` 只在启用 `OFA_SIDECAR_TOKEN` 后返回**：不带鉴权的 sidecar（默认本地开发）
+   会返回空数组，即使本机确实登录着账号。
 
 ## 8. 目录
 
@@ -382,7 +423,7 @@ sidecar/
 │   ├── model.rs     # 请求体 / 目标 / 掩码
 │   ├── error.rs     # 统一错误体
 │   ├── logging.rs   # 强制脱敏日志
-│   ├── probe.rs     # 五端探测（runningKnown / supported / version）
+│   ├── probe.rs     # 五端探测（runningKnown / supported / version / accounts 指纹）
 │   ├── security.rs  # 可选鉴权 / id 与 roots 校验 / 路径包含 / 错误体脱敏
 │   ├── sessions/    # 枚举 / 详情 / 复制 / 同步（workbuddy.rs + history.rs + sync.rs）
 │   ├── win.rs       # Windows 进程与窗口最小系统调用面（非 Windows 空实现）
@@ -402,6 +443,7 @@ sidecar/
 │   ├── switch_clients.rs
 │   ├── sessions.rs
 │   ├── sync.rs
+│   ├── accounts.rs
 │   └── security.rs
 ├── run.ps1 / run.sh
 └── README.md

@@ -6,20 +6,51 @@
 //! - 只做便宜的探测：不走注册表/全盘扫描的路径解析，改为「登录态文件 + 默认安装路径 +
 //!   进程列表」三者组合，避免 `/clients` 变成秒级接口；
 //! - 各目标并行探测（每个目标内部可能起 `tasklist` 子进程，串起来太慢）；
-//! - 对外只给掩码后的 uid，不给 token、不给完整 uid。
+//! - 对外只给掩码后的 uid 与 `sha256("{variant}:{uid}")` 指纹（`accounts`），
+//!   不给 token、不给完整 uid。
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use wb_switch_core::modules::config;
 use wb_switch_core::modules::variant::WbVariant;
-use wb_switch_core::modules::{auth_file, codebuddy_cli, codebuddy_ide, process, vscode_cn_inject};
+use wb_switch_core::modules::vscode_session::{self, CODEBUDDY_IDE_STORE, VSCODE_STORE};
+use wb_switch_core::modules::{
+    auth_file, codebuddy_cli, codebuddy_ide, process, vscode_cn_inject,
+};
 
 use crate::logging;
-use crate::model::{mask_uid, Target};
+use crate::model::{mask_uid, uid_hash, Target};
 use crate::switch::{client, jetbrains, vscode};
+
+/// 客户端本地登录账号的指纹（明文 uid 只在内存里参与哈希，绝不外传）。
+///
+/// `uidHash = sha256("{variant}:{uid}")` 的小写 hex，与主服务 `accounts.uid_hash`
+/// 同一算法；前端用它把客户端里的「当前登录账号」匹配到账号卡。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountTag {
+    /// `cn` / `ai`。
+    pub variant: &'static str,
+    pub uid_hash: String,
+}
+
+impl AccountTag {
+    /// uid 为空/过长时不产出（避免把脏数据哈希成「看起来有效」的指纹）。
+    fn new(variant: &'static str, uid: &str) -> Option<Self> {
+        let uid = uid.trim();
+        if uid.is_empty() || uid.len() > 256 {
+            return None;
+        }
+        Some(Self {
+            variant,
+            uid_hash: uid_hash(variant, uid),
+        })
+    }
+}
 
 /// 单个客户端探测结果（`API_CONTRACT.md` §3 `/api/clients` 的字段 + 扩展明细）。
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +63,11 @@ pub struct ClientInfo {
     pub running_known: bool,
     /// OFA 账号 id：客户端本地只记录自己的 uid，无法可靠映射到 OFA id，故恒为 `null`。
     pub account_id: Option<String>,
+    /// 客户端本地已登录账号的指纹列表。
+    ///
+    /// 只在启用 `OFA_SIDECAR_TOKEN` 鉴权后填充；未启用时恒为空数组（否则任何本机进程
+    /// 都能拿到「账号 → 客户端」的映射）。
+    pub accounts: Vec<AccountTag>,
     /// 客户端版本（能便宜拿到才给，拿不到为 `null`）。
     pub version: Option<String>,
     /// 当前平台是否支持对该客户端切号。
@@ -47,6 +83,7 @@ impl ClientInfo {
             running: false,
             running_known: true,
             account_id: None,
+            accounts: Vec::new(),
             version: None,
             supported: target.implemented(),
             detail: json!({}),
@@ -60,6 +97,7 @@ impl ClientInfo {
             running: false,
             running_known: false,
             account_id: None,
+            accounts: Vec::new(),
             version: None,
             supported: false,
             detail: json!({ "error": reason }),
@@ -81,8 +119,11 @@ pub struct ClientsReport {
 }
 
 /// 可注入的探测器（生产用 [`DefaultProbe`]，测试注入固定结果）。
+///
+/// `include_accounts` 由 HTTP 层按「是否已启用 sidecar 鉴权」传入：未鉴权时
+/// 连本地 uid 都不读，避免把账号映射暴露给任意本机进程。
 pub trait ClientsProbe: Send + Sync {
-    fn probe(&self) -> ClientsReport;
+    fn probe(&self, include_accounts: bool) -> ClientsReport;
 }
 
 /// 真实探测器。
@@ -90,14 +131,14 @@ pub trait ClientsProbe: Send + Sync {
 pub struct DefaultProbe;
 
 impl ClientsProbe for DefaultProbe {
-    fn probe(&self) -> ClientsReport {
-        probe_all()
+    fn probe(&self, include_accounts: bool) -> ClientsReport {
+        probe_all(include_accounts)
     }
 }
 
 /// 并行探测全部目标。
-pub fn probe_all() -> ClientsReport {
-    let probes: [(&'static str, fn() -> ClientInfo); 5] = [
+pub fn probe_all(include_accounts: bool) -> ClientsReport {
+    let probes: [(&'static str, fn(bool) -> ClientInfo); 5] = [
         (Target::Workbuddy.as_str(), probe_workbuddy),
         (Target::Ide.as_str(), probe_ide),
         (Target::Cli.as_str(), probe_cli),
@@ -110,7 +151,9 @@ pub fn probe_all() -> ClientsReport {
             .map(|(target, probe)| {
                 let target = *target;
                 scope.spawn(move || {
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)) {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        probe(include_accounts)
+                    })) {
                         Ok(info) => info,
                         Err(_) => {
                             logging::warn(&format!("探测 {target} 时发生异常，按不可用处理"));
@@ -140,7 +183,7 @@ pub fn probe_all() -> ClientsReport {
 // WorkBuddy
 // ---------------------------------------------------------------------------
 
-fn probe_workbuddy() -> ClientInfo {
+fn probe_workbuddy(include_accounts: bool) -> ClientInfo {
     let mut info = ClientInfo::new(Target::Workbuddy);
     let mut variants = Vec::new();
     for variant in WbVariant::ALL {
@@ -168,6 +211,11 @@ fn probe_workbuddy() -> ClientInfo {
         let installed = app_path.is_file() || auth_path.is_file() || running;
         info.installed |= installed;
         info.running |= running;
+        if include_accounts && logged_in {
+            if let Some(tag) = AccountTag::new(variant.as_str(), uid) {
+                info.accounts.push(tag);
+            }
+        }
         let (version, source) = electron_version(&electron_candidates(&[
             "WorkBuddy", "WorkBuddyAI",
         ]));
@@ -193,7 +241,7 @@ fn probe_workbuddy() -> ClientInfo {
 // CodeBuddy IDE（CN / 国际版）
 // ---------------------------------------------------------------------------
 
-fn probe_ide() -> ClientInfo {
+fn probe_ide(include_accounts: bool) -> ClientInfo {
     let mut info = ClientInfo::new(Target::Ide);
     let mut flavors = Vec::new();
     for flavor in [
@@ -238,6 +286,15 @@ fn probe_ide() -> ClientInfo {
             "versionSource": source,
         }));
     }
+    if include_accounts {
+        if let Some(variant) = ide_variant() {
+            if let Some(uid) = history_uid(CODEBUDDY_IDE_STORE) {
+                if let Some(tag) = AccountTag::new(variant, &uid) {
+                    info.accounts.push(tag);
+                }
+            }
+        }
+    }
     info.with_detail(json!({
         "flavors": flavors,
         "note": "国内版账号写 CodeBuddy CN，国际版账号写 CodeBuddy",
@@ -248,7 +305,7 @@ fn probe_ide() -> ClientInfo {
 // CodeBuddy CLI
 // ---------------------------------------------------------------------------
 
-fn probe_cli() -> ClientInfo {
+fn probe_cli(include_accounts: bool) -> ClientInfo {
     let mut info = ClientInfo::new(Target::Cli);
     let settings_path = crate::switch::cli::settings_path();
     let config_dir = settings_path.parent().map(Path::to_path_buf);
@@ -266,6 +323,15 @@ fn probe_cli() -> ClientInfo {
         .and_then(|env| env.get("CODEBUDDY_INTERNET_ENVIRONMENT"))
         .and_then(Value::as_str)
         .map(str::to_string);
+    if include_accounts {
+        if let Some(tag) = env
+            .and_then(|env| env.get("CODEBUDDY_AUTH_TOKEN"))
+            .and_then(Value::as_str)
+            .and_then(cli_account_from_token)
+        {
+            info.accounts.push(tag);
+        }
+    }
     info.with_detail(json!({
         "settingsPath": settings_path.to_string_lossy(),
         "loggedIn": logged_in,
@@ -284,7 +350,7 @@ fn probe_cli() -> ClientInfo {
 // VS Code 插件
 // ---------------------------------------------------------------------------
 
-fn probe_vscode() -> ClientInfo {
+fn probe_vscode(include_accounts: bool) -> ClientInfo {
     let mut info = ClientInfo::new(Target::Vscode);
     let data_dir = vscode::vscode_data_dir();
     let db_path = vscode_cn_inject::state_db_path_for(&vscode::VSCODE_TARGET);
@@ -295,6 +361,15 @@ fn probe_vscode() -> ClientInfo {
     info.installed = data_dir.as_ref().is_some_and(|dir| dir.is_dir());
     let (version, source) = electron_version(&electron_candidates(&["Microsoft VS Code"]));
     info.version = version.clone();
+    if include_accounts && logged_in {
+        if let Some(variant) = plugin_variant() {
+            if let Some(uid) = history_uid(VSCODE_STORE) {
+                if let Some(tag) = AccountTag::new(variant, &uid) {
+                    info.accounts.push(tag);
+                }
+            }
+        }
+    }
     info.with_detail(json!({
         "dataDir": data_dir.map(|dir| dir.to_string_lossy().to_string()),
         "stateDb": db_path.map(|path| path.to_string_lossy().to_string()),
@@ -310,7 +385,7 @@ fn probe_vscode() -> ClientInfo {
 // JetBrains
 // ---------------------------------------------------------------------------
 
-fn probe_jetbrains() -> ClientInfo {
+fn probe_jetbrains(_include_accounts: bool) -> ClientInfo {
     let mut info = ClientInfo::new(Target::Jetbrains);
     let root = jetbrains::config_root();
     let targets = root
@@ -374,6 +449,215 @@ fn version_from_config_dir_name(name: &str) -> Option<String> {
     }
     let version: String = tail.chars().rev().collect();
     Some(version)
+}
+
+// ---------------------------------------------------------------------------
+// 「当前登录账号」判定（只在启用鉴权后调用）
+// ---------------------------------------------------------------------------
+
+/// 会话树（`<数据根>/<uid>/<client_dir>/<uid>/history`）里最近活动过的 uid。
+///
+/// 只做目录枚举与 `mtime` 比较，不读任何文件内容、不解密 secret。
+fn history_uid(spec: vscode_session::SessionStoreSpec) -> Option<String> {
+    let root = vscode_session::store_data_root(spec)?;
+    latest_history_uid(&root, spec.client_dir)
+}
+
+fn latest_history_uid(root: &Path, client_dir: &str) -> Option<String> {
+    let mut best: Option<(SystemTime, String)> = None;
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !is_safe_uid_dir(&name) {
+            continue;
+        }
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let history = entry.path().join(client_dir).join(&name).join("history");
+        if !is_history_dir(&history) {
+            continue;
+        }
+        let Some(modified) = newest_mtime(&history) else {
+            continue;
+        };
+        // 同 mtime（粗粒度文件系统）时按名字定序，保证结果稳定。
+        let better = match &best {
+            None => true,
+            Some((current, current_name)) => {
+                modified > *current || (modified == *current && name < *current_name)
+            }
+        };
+        if better {
+            best = Some((modified, name));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+/// uid 目录名：只接受会话树里常见的 `[A-Za-z0-9_-]{1,128}`，并排除兜底目录。
+fn is_safe_uid_dir(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && name != "default"
+        && name != "Public"
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
+}
+
+/// 必须是真实目录（不跟随符号链接/junction），避免把根外目录的 mtime 算进来。
+fn is_history_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// 目录树（深度 ≤ 3）里最新的 `mtime`：`history/<工作区>/<会话>/{index.json,messages/*}`。
+fn newest_mtime(root: &Path) -> Option<SystemTime> {
+    let mut newest = std::fs::metadata(root).and_then(|meta| meta.modified()).ok();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth >= 3 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+                if newest.map_or(true, |current| modified > current) {
+                    newest = Some(modified);
+                }
+            }
+            let is_dir = entry
+                .file_type()
+                .map(|kind| kind.is_dir() && !kind.is_symlink())
+                .unwrap_or(false);
+            if is_dir {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    newest
+}
+
+/// IDE 档位判定（两个 IDE 共用一棵会话树，只能从「谁更确定在用」推）。
+///
+/// 优先级：唯一已登录的档位 → 唯一运行中的档位 → 唯一安装的档位；都不唯一就返回
+/// `None`（宁可不标，也不猜错档位把指纹算到别的账号上）。
+fn ide_variant() -> Option<&'static str> {
+    use vscode_cn_inject::CodeBuddyIdeFlavor as Flavor;
+    let flavors = [Flavor::Cn, Flavor::Intl];
+    let mut logged_in = [false; 2];
+    let mut running = [false; 2];
+    let mut installed = [false; 2];
+    for (index, flavor) in flavors.iter().enumerate() {
+        logged_in[index] = vscode_cn_inject::has_secret_row_for(flavor.target(), None).unwrap_or(false);
+        running[index] = match flavor {
+            Flavor::Cn => wb_switch_core::modules::codebuddy_cn_ide::is_codebuddy_cn_running(),
+            Flavor::Intl => codebuddy_ide::is_codebuddy_ide_running(),
+        };
+        installed[index] = vscode_cn_inject::codebuddy_ide_data_dir(*flavor)
+            .is_some_and(|dir| dir.is_dir());
+    }
+    ide_variant_from(logged_in, running, installed)
+}
+
+fn ide_variant_from(
+    logged_in: [bool; 2],
+    running: [bool; 2],
+    installed: [bool; 2],
+) -> Option<&'static str> {
+    fn only_one(flags: [bool; 2]) -> Option<usize> {
+        match flags {
+            [true, false] => Some(0),
+            [false, true] => Some(1),
+            _ => None,
+        }
+    }
+    let index = only_one(logged_in)
+        .or_else(|| only_one(running))
+        .or_else(|| only_one(installed))?;
+    Some(if index == 0 { "cn" } else { "ai" })
+}
+
+/// VS Code 插件挂在哪个站点。
+///
+/// 插件对 CN / 国际版共用同一个 extension id 与 secret key，档位只在加密载荷里；
+/// 因此不解密，只读它在 `state.vscdb` 里缓存的**非密**状态（市场链接、endpoint 等）
+/// 里出现过的站点域名。两个域名都在或都不在都算「无法判定」。
+fn plugin_variant() -> Option<&'static str> {
+    let marker = plugin_site_marker()?;
+    vscode_variant_from(&marker)
+}
+
+fn vscode_variant_from(marker: &str) -> Option<&'static str> {
+    let lower = marker.to_ascii_lowercase();
+    match (lower.contains("workbuddy.ai"), lower.contains("codebuddy.cn")) {
+        (true, false) => Some("ai"),
+        (false, true) => Some("cn"),
+        _ => None,
+    }
+}
+
+/// 插件缓存的非密状态（`Tencent-Cloud.coding-copilot` 这一项），只读打开。
+fn plugin_site_marker() -> Option<String> {
+    let path = vscode_cn_inject::state_db_path_for(&vscode::VSCODE_TARGET)?;
+    if !path.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let mut statement = conn
+        .prepare("SELECT value FROM ItemTable WHERE key = ?1")
+        .ok()?;
+    let value: rusqlite::types::Value = statement
+        .query_row(["Tencent-Cloud.coding-copilot"], |row| row.get(0))
+        .ok()?;
+    match value {
+        rusqlite::types::Value::Text(text) => Some(text),
+        rusqlite::types::Value::Blob(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => None,
+    }
+}
+
+/// CLI 登录态（JWT）里的账号：`sub` 是 uid，`iss` 表达档位。
+///
+/// 不验签（只做本地映射，token 真伪由客户端自己负责），不打印 token/payload。
+fn cli_account_from_token(token: &str) -> Option<AccountTag> {
+    let token = crate::model::strip_bearer(token);
+    let payload = decode_jwt_payload(token)?;
+    let uid = payload.get("sub").and_then(Value::as_str)?;
+    let issuer = payload.get("iss").and_then(Value::as_str)?.to_ascii_lowercase();
+    let variant = if issuer.contains("codebuddy.cn") {
+        "cn"
+    } else if issuer.contains("workbuddy.ai") {
+        "ai"
+    } else {
+        return None;
+    };
+    AccountTag::new(variant, uid)
+}
+
+/// 解 JWT 第二段（base64url，可带/不带 padding）。失败一律 `None`。
+fn decode_jwt_payload(token: &str) -> Option<Value> {
+    let mut segments = token.split('.');
+    let _header = segments.next()?;
+    let payload = segments.next()?;
+    if payload.is_empty() || payload.len() > 64 * 1024 {
+        return None;
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +735,7 @@ mod tests {
 
     #[test]
     fn probe_returns_all_five_targets_in_stable_order() {
-        let report = probe_all();
+        let report = probe_all(false);
         let targets: Vec<&str> = report.clients.iter().map(|client| client.target).collect();
         assert_eq!(
             targets,
@@ -462,7 +746,7 @@ mod tests {
 
     #[test]
     fn supported_flag_follows_target_matrix() {
-        let report = probe_all();
+        let report = probe_all(false);
         for client in &report.clients {
             let target = Target::parse(client.target).expect("已知 target");
             assert_eq!(client.supported, target.implemented(), "{}", client.target);
@@ -471,7 +755,7 @@ mod tests {
 
     #[test]
     fn running_known_is_true_for_every_target_on_windows() {
-        let report = probe_all();
+        let report = probe_all(false);
         for client in &report.clients {
             assert_eq!(client.running_known, cfg!(windows), "{}", client.target);
         }
@@ -479,7 +763,7 @@ mod tests {
 
     #[test]
     fn serialized_report_uses_camel_case_and_never_leaks_tokens() {
-        let report = probe_all();
+        let report = probe_all(false);
         let text = serde_json::to_string(&report).unwrap();
         assert!(text.contains("\"probedAt\""));
         assert!(text.contains("\"runningKnown\""));
@@ -517,5 +801,333 @@ mod tests {
         std::fs::write(&package, "{\"name\": \"x\"}").unwrap();
         assert_eq!(read_package_version(&package), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // 当前账号指纹
+    // -----------------------------------------------------------------------
+
+    /// `WB_SWITCH_HOME` 是进程级环境变量：涉及它的用例串行执行。
+    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_home() -> std::sync::MutexGuard<'static, ()> {
+        HOME_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "ofa-sidecar-probe-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    /// 进程级家目录沙箱：`WB_SWITCH_HOME` 同时覆盖 auth 文件与 CLI settings。
+    struct HomeSandbox {
+        dir: PathBuf,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl HomeSandbox {
+        fn new(tag: &str) -> Self {
+            let dir = temp_root(tag);
+            let previous = std::env::var_os("WB_SWITCH_HOME");
+            std::env::set_var("WB_SWITCH_HOME", &dir);
+            Self { dir, previous }
+        }
+
+        fn write_auth(&self, variant: WbVariant, value: Value) {
+            let path = auth_file::auth_file_path(variant);
+            std::fs::create_dir_all(path.parent().expect("auth 目录")).unwrap();
+            std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        }
+
+        fn write_settings(&self, value: Value) {
+            let path = self.dir.join(".codebuddy").join("settings.json");
+            std::fs::create_dir_all(path.parent().expect("settings 目录")).unwrap();
+            std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        }
+    }
+
+    impl Drop for HomeSandbox {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("WB_SWITCH_HOME", value),
+                None => std::env::remove_var("WB_SWITCH_HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// 手工拼 JWT：header.payload.signature（payload 段是 base64url 无 padding）。
+    fn jwt(claims: Value) -> String {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        format!(
+            "{}.{}.{}",
+            encode(br#"{"alg":"none","typ":"JWT"}"#),
+            encode(claims.to_string().as_bytes()),
+            encode(b"signature")
+        )
+    }
+
+    #[test]
+    fn cli_account_reads_uid_and_variant_from_jwt() {
+        let cn = jwt(json!({"sub": "uid-cli-cn", "iss": "https://www.codebuddy.cn"}));
+        let tag = cli_account_from_token(&cn).expect("国内版 JWT 应能解析");
+        assert_eq!(tag.variant, "cn");
+        assert_eq!(tag.uid_hash, uid_hash("cn", "uid-cli-cn"));
+
+        let ai = jwt(json!({"sub": "uid-cli-ai", "iss": "https://api.workbuddy.ai/oauth"}));
+        let tag = cli_account_from_token(&ai).expect("国际版 JWT 应能解析");
+        assert_eq!(tag.variant, "ai");
+        assert_eq!(tag.uid_hash, uid_hash("ai", "uid-cli-ai"));
+    }
+
+    #[test]
+    fn cli_account_accepts_bearer_prefix_and_padded_payload() {
+        use base64::Engine;
+        let payload = base64::engine::general_purpose::URL_SAFE.encode(
+            json!({"sub": "uid-pad", "iss": "https://www.codebuddy.cn"})
+                .to_string()
+                .as_bytes(),
+        );
+        assert!(payload.ends_with('='), "本用例需要带 padding 的 payload");
+        let token = format!("header.{payload}.signature");
+        let tag = cli_account_from_token(&format!("Bearer {token}")).expect("应容忍前缀与 padding");
+        assert_eq!(tag.uid_hash, uid_hash("cn", "uid-pad"));
+    }
+
+    #[test]
+    fn cli_account_rejects_broken_or_incomplete_tokens() {
+        for token in ["", "not-a-jwt", "only.two", "a.!!!.c", "a..c"] {
+            assert!(cli_account_from_token(token).is_none(), "{token}");
+        }
+        // 合法 base64 但 payload 不是 JSON。
+        use base64::Engine;
+        let not_json = format!(
+            "header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"plain text")
+        );
+        assert!(cli_account_from_token(&not_json).is_none());
+
+        // 缺 sub / 缺 iss / iss 不认识 / sub 为空。
+        for claims in [
+            json!({"iss": "https://www.codebuddy.cn"}),
+            json!({"sub": "uid-x"}),
+            json!({"sub": "uid-x", "iss": "https://example.com"}),
+            json!({"sub": "", "iss": "https://www.codebuddy.cn"}),
+            json!({"sub": 42, "iss": "https://www.codebuddy.cn"}),
+        ] {
+            assert!(
+                cli_account_from_token(&jwt(claims.clone())).is_none(),
+                "{claims}"
+            );
+        }
+    }
+
+    #[test]
+    fn vscode_variant_detects_a_single_cached_site() {
+        assert_eq!(
+            vscode_variant_from(r#"{"url":"https://download.codebuddy.cn/market"}"#),
+            Some("cn")
+        );
+        assert_eq!(
+            vscode_variant_from(r#"{"endpoint":"https://api.workbuddy.ai"}"#),
+            Some("ai")
+        );
+        assert_eq!(vscode_variant_from("no domain here"), None);
+        assert_eq!(vscode_variant_from(""), None);
+        // 两个站点都出现 = 无法判定，宁可空。
+        assert_eq!(
+            vscode_variant_from("https://www.codebuddy.cn https://api.workbuddy.ai"),
+            None
+        );
+    }
+
+    #[test]
+    fn ide_variant_prefers_the_only_logged_in_flavor() {
+        assert_eq!(
+            ide_variant_from([true, false], [true, true], [true, true]),
+            Some("cn")
+        );
+        assert_eq!(
+            ide_variant_from([false, true], [false, false], [true, false]),
+            Some("ai")
+        );
+    }
+
+    #[test]
+    fn ide_variant_falls_back_to_running_then_installed() {
+        assert_eq!(
+            ide_variant_from([false, false], [false, true], [true, true]),
+            Some("ai")
+        );
+        assert_eq!(
+            ide_variant_from([false, false], [false, false], [true, false]),
+            Some("cn")
+        );
+        assert_eq!(
+            ide_variant_from([false, false], [false, false], [false, false]),
+            None
+        );
+    }
+
+    #[test]
+    fn ide_variant_stays_empty_when_both_flavors_are_plausible() {
+        assert_eq!(
+            ide_variant_from([true, true], [true, true], [true, true]),
+            None
+        );
+        assert_eq!(
+            ide_variant_from([false, false], [true, true], [true, true]),
+            None
+        );
+        assert_eq!(
+            ide_variant_from([false, false], [false, false], [true, true]),
+            None
+        );
+    }
+
+    /// 在 `<root>/<uid>/<client_dir>/<uid>/history/<ws>/<session>/index.json` 上打 mtime。
+    fn seed_history(root: &Path, client_dir: &str, uid: &str, modified_secs: u64) {
+        let dir = root
+            .join(uid)
+            .join(client_dir)
+            .join(uid)
+            .join("history")
+            .join("ws")
+            .join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join("index.json")).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_secs),
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn latest_history_uid_keeps_the_most_recent_account() {
+        let root = temp_root("history-newest");
+        seed_history(&root, "VSCode", "uid-old", 1_700_000_000);
+        seed_history(&root, "VSCode", "uid-new", 1_700_000_900);
+        assert_eq!(
+            latest_history_uid(&root, "VSCode").as_deref(),
+            Some("uid-new")
+        );
+        // 只认对应客户端段：IDE 段不存在时不算。
+        assert_eq!(latest_history_uid(&root, "CodeBuddyIDE"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn latest_history_uid_skips_bootstrap_and_unsafe_names() {
+        let root = temp_root("history-unsafe");
+        seed_history(&root, "VSCode", "default", 1_800_000_000);
+        seed_history(&root, "VSCode", "Public", 1_800_000_100);
+        seed_history(&root, "VSCode", "uid-real", 1_700_000_000);
+        assert_eq!(
+            latest_history_uid(&root, "VSCode").as_deref(),
+            Some("uid-real")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn latest_history_uid_ignores_account_dirs_without_history() {
+        let root = temp_root("history-missing");
+        std::fs::create_dir_all(root.join("uid-empty").join("VSCode").join("uid-empty")).unwrap();
+        assert_eq!(latest_history_uid(&root, "VSCode"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workbuddy_accounts_cover_every_logged_in_variant() {
+        let _guard = lock_home();
+        let sandbox = HomeSandbox::new("wb-accounts");
+        sandbox.write_auth(
+            WbVariant::Cn,
+            json!({"account": {"uid": "uid-wb-cn"}, "auth": {"accessToken": "token-cn-value"}}),
+        );
+        sandbox.write_auth(
+            WbVariant::Ai,
+            json!({"account": {"uid": "uid-wb-ai"}, "auth": {"accessToken": "token-ai-value"}}),
+        );
+
+        let info = probe_workbuddy(true);
+        assert_eq!(info.accounts.len(), 2);
+        assert_eq!(info.accounts[0].variant, "cn");
+        assert_eq!(info.accounts[0].uid_hash, uid_hash("cn", "uid-wb-cn"));
+        assert_eq!(info.accounts[1].variant, "ai");
+        assert_eq!(info.accounts[1].uid_hash, uid_hash("ai", "uid-wb-ai"));
+
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(text.contains("\"uidHash\""));
+        assert!(!text.contains("uid-wb-cn"), "响应不得出现完整 uid");
+        assert!(!text.contains("uid-wb-ai"), "响应不得出现完整 uid");
+        assert!(!text.contains("token-cn-value"));
+        assert!(!text.contains("token-ai-value"));
+    }
+
+    #[test]
+    fn workbuddy_accounts_stay_empty_when_gating_is_off() {
+        let _guard = lock_home();
+        let sandbox = HomeSandbox::new("wb-gated");
+        sandbox.write_auth(
+            WbVariant::Cn,
+            json!({"account": {"uid": "uid-hidden"}, "auth": {"accessToken": "token-hidden"}}),
+        );
+        let info = probe_workbuddy(false);
+        assert!(info.accounts.is_empty());
+        assert!(!serde_json::to_string(&info).unwrap().contains("uid-hidden"));
+    }
+
+    #[test]
+    fn workbuddy_logged_out_or_uidless_files_produce_no_accounts() {
+        let _guard = lock_home();
+        let sandbox = HomeSandbox::new("wb-logged-out");
+        // 有 token 没 uid。
+        sandbox.write_auth(
+            WbVariant::Cn,
+            json!({"account": {}, "auth": {"accessToken": "token-only"}}),
+        );
+        // 有 uid 没 token（视为未登录）。
+        sandbox.write_auth(WbVariant::Ai, json!({"account": {"uid": "uid-no-token"}}));
+        assert!(probe_workbuddy(true).accounts.is_empty());
+    }
+
+    #[test]
+    fn cli_account_is_read_from_the_settings_jwt() {
+        let _guard = lock_home();
+        let sandbox = HomeSandbox::new("cli-accounts");
+        let token = jwt(json!({"sub": "uid-cli", "iss": "https://www.codebuddy.cn"}));
+        sandbox.write_settings(json!({"env": {"CODEBUDDY_AUTH_TOKEN": token}}));
+
+        let info = probe_cli(true);
+        assert_eq!(info.accounts.len(), 1);
+        assert_eq!(info.accounts[0].variant, "cn");
+        assert_eq!(info.accounts[0].uid_hash, uid_hash("cn", "uid-cli"));
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(!text.contains("uid-cli"), "响应不得出现完整 uid");
+        assert!(!text.contains(&token), "响应不得出现原始 JWT");
+    }
+
+    #[test]
+    fn cli_broken_or_foreign_tokens_produce_no_accounts() {
+        let _guard = lock_home();
+        let sandbox = HomeSandbox::new("cli-broken");
+        for token in [
+            "garbage".to_string(),
+            jwt(json!({"sub": "uid-x", "iss": "https://example.com"})),
+        ] {
+            sandbox.write_settings(json!({"env": {"CODEBUDDY_AUTH_TOKEN": token}}));
+            assert!(probe_cli(true).accounts.is_empty(), "{token}");
+        }
+        // 未登录（无 token）也是空。
+        sandbox.write_settings(json!({"env": {}}));
+        assert!(probe_cli(true).accounts.is_empty());
     }
 }

@@ -54,7 +54,7 @@ fn build_workbuddy(root: &Path) {
 
 struct FakeProbe;
 impl ClientsProbe for FakeProbe {
-    fn probe(&self) -> ClientsReport {
+    fn probe(&self, _include_accounts: bool) -> ClientsReport {
         ClientsReport {
             clients: vec![ClientInfo {
                 target: "workbuddy",
@@ -62,6 +62,7 @@ impl ClientsProbe for FakeProbe {
                 running: false,
                 running_known: true,
                 account_id: None,
+                accounts: Vec::new(),
                 version: None,
                 supported: true,
                 detail: json!({}),

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StatsPage from './StatsPage'
 import { ToastProvider } from '../ui/toast'
+import { ApiError, api } from '../../lib/api'
 import { mockRequests, resetMock } from '../../lib/mock'
 
 function renderPage() {
@@ -21,6 +22,10 @@ function renderPage() {
 
 beforeEach(() => {
   resetMock({ enabled: true, latencyMs: 0 })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('统计页 · 概览', () => {
@@ -72,5 +77,18 @@ describe('统计页 · 概览', () => {
 
     expect(await screen.findByTestId('stats-empty')).toBeInTheDocument()
     expect(screen.queryByTestId('stats-charts')).not.toBeInTheDocument()
+  })
+})
+
+describe('统计页 · 401', () => {
+  it('未授权的查询错误显示管理端 token 输入', async () => {
+    vi.spyOn(api, 'statsOverview').mockRejectedValue(
+      new ApiError(401, 'unauthorized', 'unauthorized'),
+    )
+    renderPage()
+
+    expect(await screen.findByTestId('admin-token-prompt', {}, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.getByTestId('admin-token-input')).toHaveAttribute('type', 'password')
+    expect(screen.getByText(/无法加载统计/)).toBeInTheDocument()
   })
 })

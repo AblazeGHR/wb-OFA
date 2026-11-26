@@ -10,6 +10,7 @@ import { Dialog } from '../ui/Dialog'
 import { Skeleton } from '../ui/Skeleton'
 import { useToast } from '../ui/toast'
 import { IconAlert, IconChat, IconLink, IconRefresh } from '../ui/icons'
+import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import { isSidecarUnavailable } from '../../features/clients/presentation'
 import {
   useDeleteSessionLink,
@@ -133,9 +134,12 @@ export default function SessionLinksPage() {
       ) : null}
 
       {otherError ? (
-        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-          无法加载关联：{describeError(query.error)}
-        </div>
+        <ApiErrorBanner
+          error={query.error}
+          title={<>无法加载关联：{describeError(query.error)}</>}
+          onRetry={() => void query.refetch()}
+          testId="links-error"
+        />
       ) : null}
 
       {query.isPending ? (

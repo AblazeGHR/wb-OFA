@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SessionLinksPage from './SessionLinksPage'
 import { ToastProvider } from '../ui/toast'
+import { ApiError, api } from '../../lib/api'
 import { resetMock } from '../../lib/mock'
 
 function renderPage() {
@@ -21,6 +22,10 @@ function renderPage() {
 
 beforeEach(() => {
   resetMock({ enabled: true, latencyMs: 0 })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('关联会话页 · 列表', () => {
@@ -106,5 +111,18 @@ describe('关联会话页 · 同步', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('link-card-link_mock_02')).not.toBeInTheDocument(),
     )
+  })
+})
+
+describe('关联会话页 · 401', () => {
+  it('未授权的查询错误显示管理端 token 输入', async () => {
+    vi.spyOn(api, 'listSessionLinks').mockRejectedValue(
+      new ApiError(401, 'unauthorized', 'unauthorized'),
+    )
+    renderPage()
+
+    expect(await screen.findByTestId('admin-token-prompt', {}, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.getByTestId('admin-token-input')).toHaveAttribute('type', 'password')
+    expect(screen.getByText(/无法加载关联/)).toBeInTheDocument()
   })
 })

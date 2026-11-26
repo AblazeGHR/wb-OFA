@@ -8,6 +8,7 @@ import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Skeleton } from '../ui/Skeleton'
 import { IconAlert, IconMonitor, IconRefresh } from '../ui/icons'
+import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import { useAccounts } from '../../features/accounts/queries'
 import {
   CLIENT_HINT,
@@ -90,18 +91,12 @@ export default function ClientsPage() {
       ) : null}
 
       {otherError ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-        >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法探测客户端：{describeError(error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
-            重试
-          </Button>
-        </div>
+        <ApiErrorBanner
+          error={error}
+          title={<>无法探测客户端：{describeError(error)}</>}
+          onRetry={() => void refetch()}
+          testId="clients-error"
+        />
       ) : null}
 
       {isPending ? (

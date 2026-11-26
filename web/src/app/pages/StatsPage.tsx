@@ -5,7 +5,8 @@ import type { StatsWindow } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
 import { Skeleton } from '../../app/ui/Skeleton'
-import { IconAlert, IconRefresh, IconStats } from '../../app/ui/icons'
+import { IconRefresh, IconStats } from '../../app/ui/icons'
+import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import {
   statsQueryKey,
   useStatsDaily,
@@ -124,18 +125,12 @@ export default function StatsPage() {
       </div>
 
       {isError ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-        >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载统计：{describeError(error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={refresh}>
-            重试
-          </Button>
-        </div>
+        <ApiErrorBanner
+          error={error}
+          title={<>无法加载统计：{describeError(error)}</>}
+          onRetry={refresh}
+          testId="stats-error"
+        />
       ) : null}
 
       {overview.isPending ? (

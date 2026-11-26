@@ -240,6 +240,73 @@ def cmd_accounts_remove(args: argparse.Namespace, settings: Settings, as_json: b
     return EXIT_OK
 
 
+def cmd_keys_list(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.get(f'/api/keys?limit={int(args.limit)}')
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    keys = payload.get('keys') or []
+    if not keys:
+        print('还没有 API Key。')
+        return EXIT_OK
+    print(f"{'ID':<28} {'名称':<20} {'前缀':<14} {'状态':<6} {'用量':<12} 创建时间")
+    for item in keys:
+        quota = item.get('tokenQuota')
+        used = item.get('tokensUsed', 0)
+        usage = f'{used}/{quota}' if quota else str(used)
+        state = '停用' if item.get('disabled') else '启用'
+        print(
+            f"{str(item.get('id') or '-'):<28} {str(item.get('name') or '-'):<20} "
+            f"{str(item.get('prefix') or '-'):<14} {state:<6} {usage:<12} {item.get('createdAt', '-')}"
+        )
+    return EXIT_OK
+
+
+def cmd_keys_create(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    body: dict[str, Any] = {'name': args.name}
+    if args.variant:
+        body['variantLimit'] = args.variant
+    if args.token_quota:
+        body['tokenQuota'] = int(args.token_quota)
+    with ApiClient(settings) as api:
+        payload = api.post('/api/keys', body)
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK
+    key = payload.get('key') or {}
+    print(f"已创建 API Key {key.get('id')}（{key.get('name') or '-'}，前缀 {key.get('prefix')}）")
+    print(f"密钥（仅显示一次，请立刻保存）：{payload.get('secret')}")
+    return EXIT_OK
+
+
+def cmd_keys_delete(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        payload = api.delete(f'/api/keys/{args.key_id}')
+    if as_json:
+        _print_json(payload)
+    else:
+        print(f"已删除 API Key {args.key_id}")
+    return EXIT_OK
+
+
+def cmd_gateway_status(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
+    with ApiClient(settings) as api:
+        snapshot = api.get('/api/stats/overview')
+    if as_json:
+        _print_json(snapshot)
+        return EXIT_OK
+    for label, key in (('今日', 'today'), ('近 7 天', 'last7Days')):
+        window = snapshot.get(key) or {}
+        print(
+            f"{label}：请求 {window.get('requests', 0)}，"
+            f"输入 token {window.get('tokensIn', 0)}，输出 token {window.get('tokensOut', 0)}，"
+            f"积分 {window.get('credits', 0)}"
+        )
+    print(f"统计时间：{snapshot.get('generatedAt', '-')}（仅汇总，不展示任何密钥明文）")
+    return EXIT_OK
+
+
 def cmd_accounts_export(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     if args.with_secrets and not args.confirm:
         print('错误：--with-secrets 必须同时给 --confirm（导出内容等同明文密码）', file=sys.stderr)
@@ -899,8 +966,23 @@ def build_parser() -> argparse.ArgumentParser:
     credits = accounts_sub.add_parser('credits', help='刷新并查看积分')
     credits.add_argument('target', help='账号 id 或 all')
 
-    checkin = accounts_sub.add_parser('checkin', help='签到 + 活跃上报 + 连登奖励')
+    checkin = accounts_sub.add_parser('checkin', help='仅签到（活跃上报需显式 active）')
     checkin.add_argument('target', nargs='?', default='all', help='账号 id 或 all（默认 all）')
+
+    keys = sub.add_parser('keys', help='网关 API Key 管理')
+    keys_sub = keys.add_subparsers(dest='keys_command', required=True)
+    keys_list = keys_sub.add_parser('list', help='列出 Key（不显示明文）')
+    keys_list.add_argument('--limit', type=int, default=50, help='条数（默认 50）')
+    keys_create = keys_sub.add_parser('create', help='创建 Key（明文只显示一次）')
+    keys_create.add_argument('--name', required=True, help='名称')
+    keys_create.add_argument('--variant', choices=('cn', 'ai'), default=None, help='限定版本')
+    keys_create.add_argument('--token-quota', type=int, default=None, help='token 配额')
+    keys_delete = keys_sub.add_parser('delete', help='删除 Key')
+    keys_delete.add_argument('key_id', help='Key id（key_...）')
+
+    gateway = sub.add_parser('gateway', help='网关状态')
+    gateway_sub = gateway.add_subparsers(dest='gateway_command', required=True)
+    gateway_sub.add_parser('status', help='今日 / 近 7 天请求与用量汇总')
 
     tasks = sub.add_parser('tasks', help='任务记录')
     tasks_sub = tasks.add_subparsers(dest='tasks_command', required=True)
@@ -967,6 +1049,10 @@ _HANDLERS = {
     ('accounts', 'rename'): cmd_accounts_rename,
     ('accounts', 'export'): cmd_accounts_export,
     ('accounts', 'import'): cmd_accounts_import,
+    ('keys', 'list'): cmd_keys_list,
+    ('keys', 'create'): cmd_keys_create,
+    ('keys', 'delete'): cmd_keys_delete,
+    ('gateway', 'status'): cmd_gateway_status,
     ('accounts', 'credits'): cmd_accounts_credits,
     ('accounts', 'checkin'): cmd_accounts_checkin,
     ('tasks', 'list'): cmd_tasks_list,
@@ -1002,6 +1088,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         or getattr(args, 'sessions_command', None)
         or getattr(args, 'rotate_command', None)
         or getattr(args, 'tokenstats_command', None)
+        or getattr(args, 'keys_command', None)
+        or getattr(args, 'gateway_command', None)
     )
     key = (getattr(args, 'command', None), sub_command)
     handler = _HANDLERS.get(key)

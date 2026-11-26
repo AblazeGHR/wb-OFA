@@ -166,6 +166,20 @@ class CheckinService:
         variant: str,
         secrets: dict[str, Any],
     ) -> dict[str, Any]:
+        # 前置短路：先问上游「今天签过没」。已签到就不再发 POST（少一次写请求，
+        # 也避免上游把重复签到记成异常）；状态查询失败则照常 POST，不阻断签到。
+        if variant == realm.CN:
+            probe = await self.client.checkin_status(variant, secrets)
+            if probe.ok and probe.today_checked_in:
+                message = probe.message or '今日已签到'
+                self.store.add_checkin_log(account_id, 'checkin', 'already', message)
+                self.store.mark_checked_in(account_id)
+                return {
+                    'status': 'already',
+                    'message': message,
+                    'ok': True,
+                    'checkedInToday': True,
+                }
         result: CheckinResult = await self.client.daily_checkin(variant, secrets)
         status = _log_status(result.status)
         self.store.add_checkin_log(account_id, 'checkin', status, result.message)

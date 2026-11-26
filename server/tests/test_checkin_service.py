@@ -7,7 +7,7 @@ import httpx
 import respx
 
 from ofa.ids import iso_after
-from ofa.tencent.checkin import ActivityResult, CheckinResult, GrowthState
+from ofa.tencent.checkin import ActivityResult, CheckinResult, CheckinStatus, GrowthState
 
 BILLING_CN = 'https://www.codebuddy.cn/v2/billing/meter/get-user-resource'
 FAR_FUTURE = iso_after(30 * 86400)
@@ -34,7 +34,17 @@ def billing_with(remain: int) -> httpx.Response:
     )
 
 
-def stub_actions(monkeypatch, runtime, *, checkin=None, report=None, growth=None, redeem=None):
+def stub_actions(
+    monkeypatch, runtime, *, checkin=None, status=None, report=None, growth=None, redeem=None
+):
+    if status is not None:
+        monkeypatch.setattr(runtime.checkin.client, 'checkin_status', status)
+    elif checkin is not None:
+        # 默认「状态查询失败」→ 仍走 POST，保持既有用例语义
+        async def failing_status(variant, secrets):
+            return CheckinStatus(False, message='状态查询失败')
+
+        monkeypatch.setattr(runtime.checkin.client, 'checkin_status', failing_status)
     if checkin is not None:
         monkeypatch.setattr(runtime.checkin.client, 'daily_checkin', checkin)
     if report is not None:
@@ -253,3 +263,45 @@ async def test_report_ok_but_growth_readback_fails_is_reported(runtime, seed_acc
     assert active['status'] == 'ok'
     assert active['growth']['status'] == 'skipped'
     assert '连登回读失败' in active['message']
+
+
+async def test_checkin_short_circuits_when_already_checked_in(
+    runtime, seed_account, monkeypatch
+) -> None:
+    account = seed_account(token_expires_at=FAR_FUTURE)
+
+    async def already(variant, secrets):
+        return CheckinStatus(True, today_checked_in=True, message='今日已签到')
+
+    async def must_not_post(variant, secrets):
+        raise AssertionError('已签到时不应再 POST daily-checkin')
+
+    stub_actions(monkeypatch, runtime, checkin=must_not_post, status=already)
+    result = await runtime.checkin.run_account(account['id'], tasks=('checkin',))
+
+    assert result['checkin']['status'] == 'already'
+    assert result['checkin']['checkedInToday'] is True
+    assert result['ok'] is True
+    logs = [(item['kind'], item['status']) for item in runtime.store.list_checkin_logs(account['id'], 10)]
+    assert ('checkin', 'already') in logs
+    stored = runtime.store.get_public(account['id'])
+    assert stored['checkedInToday'] is True
+
+
+async def test_checkin_status_failure_falls_back_to_post(runtime, seed_account, monkeypatch) -> None:
+    account = seed_account(token_expires_at=FAR_FUTURE)
+    calls: list[str] = []
+
+    async def broken_status(variant, secrets):
+        return CheckinStatus(False, message='状态接口 401')
+
+    async def ok_checkin(variant, secrets):
+        calls.append('post')
+        return CheckinResult('ok', '签到成功')
+
+    stub_actions(monkeypatch, runtime, checkin=ok_checkin, status=broken_status)
+    result = await runtime.checkin.run_account(account['id'], tasks=('checkin',))
+
+    assert calls == ['post']
+    assert result['checkin']['status'] == 'ok'
+    assert result['ok'] is True

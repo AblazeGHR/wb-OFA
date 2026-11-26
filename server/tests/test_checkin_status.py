@@ -80,6 +80,10 @@ async def test_checkin_ok_marks_last_checkin(runtime, seed_account, monkeypatch)
     async def fake_credits(account_id, **kwargs):
         return {'ok': True, 'remaining': None}
 
+    async def no_status(variant, secrets):
+        return CheckinStatus(False, message='状态查询失败')
+
+    monkeypatch.setattr(runtime.checkin.client, 'checkin_status', no_status)
     monkeypatch.setattr(runtime.checkin.client, 'daily_checkin', fake_checkin)
     monkeypatch.setattr(runtime.credits, 'refresh', fake_credits)
     result = await runtime.checkin.run_account(account['id'], tasks=('checkin',))
@@ -100,6 +104,10 @@ async def test_already_marks_last_checkin(runtime, seed_account, monkeypatch) ->
     async def fake_credits(account_id, **kwargs):
         return {'ok': True, 'remaining': None}
 
+    async def no_status(variant, secrets):
+        return CheckinStatus(False, message='状态查询失败')
+
+    monkeypatch.setattr(runtime.checkin.client, 'checkin_status', no_status)
     monkeypatch.setattr(runtime.checkin.client, 'daily_checkin', fake_checkin)
     monkeypatch.setattr(runtime.credits, 'refresh', fake_credits)
     result = await runtime.checkin.run_account(account['id'], tasks=('checkin',))

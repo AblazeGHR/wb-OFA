@@ -14,6 +14,7 @@ function probesFor(activeAccountId = 'acc_mock_cn_01'): ClientProbe[] {
       running: true,
       runningKnown: true,
       accountId: activeAccountId,
+      accountIds: [activeAccountId],
       version: '5.5.3',
       supported: true,
     },
@@ -23,6 +24,7 @@ function probesFor(activeAccountId = 'acc_mock_cn_01'): ClientProbe[] {
       running: true,
       runningKnown: true,
       accountId: null,
+      accountIds: [],
       version: '1.2.0',
       supported: true,
     },
@@ -32,6 +34,7 @@ function probesFor(activeAccountId = 'acc_mock_cn_01'): ClientProbe[] {
       running: false,
       runningKnown: true,
       accountId: null,
+      accountIds: [],
       version: '0.9.4',
       supported: true,
     },
@@ -41,6 +44,7 @@ function probesFor(activeAccountId = 'acc_mock_cn_01'): ClientProbe[] {
       running: false,
       runningKnown: true,
       accountId: null,
+      accountIds: [],
       version: null,
       supported: true,
     },
@@ -50,6 +54,7 @@ function probesFor(activeAccountId = 'acc_mock_cn_01'): ClientProbe[] {
       running: false,
       runningKnown: false,
       accountId: null,
+      accountIds: [],
       version: null,
       supported: false,
     },
@@ -126,6 +131,31 @@ describe('账号卡片 · 布局与积分包', () => {
     const first = screen.getByTestId('credit-package-0')
     expect(first).toHaveAttribute('data-state', 'expiring')
     expect(within(first).getByText(/\d{2}-\d{2} \d{2}:\d{2}/)).toHaveClass('text-amber-600')
+  })
+
+  it('积分包行与 tooltip 显示已用积分', () => {
+    const base = mockAccounts()[0]
+    const account: Account = {
+      ...base,
+      credits: {
+        ...base.credits!,
+        packages: [
+          {
+            remaining: 60,
+            capacity: 100,
+            used: 45,
+            expireAt: null,
+            label: '显式已用包',
+            status: 0,
+          },
+        ],
+      },
+    }
+    renderCard({ account })
+
+    const row = screen.getByTestId('credit-package-0')
+    expect(row).toHaveTextContent('已用 45')
+    expect(row.getAttribute('title')).toContain('已用 45')
   })
 
   it('长期有效的积分包显示长期有效', () => {
@@ -342,5 +372,29 @@ describe('账号卡片 · 模型限额', () => {
     renderCard({ rateLimits: [{ model: 'gone-model', resetAt: now - 60_000 }] })
 
     expect(screen.queryByTestId('rate-limit-chip')).not.toBeInTheDocument()
+  })
+})
+
+describe('账号卡片 · accountIds 判据', () => {
+  it('accountId 为 null 但 accountIds 命中时也高亮当前端', () => {
+    const probes = probesFor('acc_mock_cn_01').map((probe) =>
+      probe.target === 'workbuddy' ? { ...probe, accountId: null } : probe,
+    )
+    renderCard({ probes })
+
+    const workbuddy = screen.getByTestId('client-mark-workbuddy')
+    expect(workbuddy).toHaveAttribute('data-active', 'true')
+    expect(workbuddy).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('多个 accountIds 中包含当前账号即视为当前端', () => {
+    const probes = probesFor('acc_mock_cn_01').map((probe) =>
+      probe.target === 'ide'
+        ? { ...probe, accountId: null, accountIds: ['acc_mock_ai_01', 'acc_mock_cn_01'] }
+        : probe,
+    )
+    renderCard({ probes })
+
+    expect(screen.getByTestId('client-mark-ide')).toHaveAttribute('data-active', 'true')
   })
 })

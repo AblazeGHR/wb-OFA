@@ -30,6 +30,13 @@ function markFor(target: ClientTarget, variant: Variant) {
   }
 }
 
+/** `accountId`（旧字段）或 `accountIds`（新字段）任一命中即视为当前账号。 */
+export function probeHasAccount(probe: ClientProbe | undefined, accountId: string): boolean {
+  if (!probe) return false
+  if (probe.accountId && probe.accountId === accountId) return true
+  return Boolean(probe.accountIds?.includes(accountId))
+}
+
 /** 当前探测状态下的一句话（图标 tooltip 与 aria-label 共用）。 */
 export function clientStatusText(probe: ClientProbe | undefined): string {
   if (!probe) return '状态未知'
@@ -78,7 +85,7 @@ export function ClientIconGroup({
     >
       {CLIENT_TARGETS.map((target) => {
         const probe = probes.find((client) => client.target === target)
-        const active = Boolean(probe?.accountId && probe.accountId === accountId)
+        const active = probeHasAccount(probe, accountId)
         const running = Boolean(probe?.installed && probe.runningKnown && probe.running)
         const unavailable = !probe || !probe.installed || !probe.supported
         const switching = switchingTarget === target

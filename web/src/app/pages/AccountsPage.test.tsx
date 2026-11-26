@@ -307,7 +307,7 @@ describe('账号页 · 图标直连切号', () => {
     })
 
     // 进行中再点另一个端：全局禁用，不产生第二个请求
-    fireEvent.click(within(card).getByTestId('client-mark-ide'))
+    fireEvent.click(within(card).getByTestId('client-mark-cli'))
     expect(
       mockRequests().filter(
         (request) => request.method === 'POST' && request.path === '/api/switch',
@@ -333,7 +333,7 @@ describe('账号页 · 图标直连切号', () => {
       new ApiError(503, 'sidecar_unavailable', 'sidecar 未运行'),
     )
 
-    fireEvent.click(within(card).getByTestId('client-mark-ide'))
+    fireEvent.click(within(card).getByTestId('client-mark-cli'))
 
     expect(
       await screen.findByText(/sidecar 未运行/, {}, { timeout: 3_000 }),

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import KeysPage from './KeysPage'
 import { ToastProvider } from '../ui/toast'
 import { ApiError, api } from '../../lib/api'
@@ -22,6 +22,10 @@ function renderPage() {
 
 beforeEach(() => {
   resetMock({ enabled: true, latencyMs: 0 })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('密钥页 · 列表', () => {
@@ -159,5 +163,18 @@ describe('密钥页 · 用量详情', () => {
 
     fireEvent.click(screen.getByTestId('key-detail-close'))
     await waitFor(() => expect(screen.queryByTestId('key-detail')).not.toBeInTheDocument())
+  })
+})
+
+describe('密钥页 · 401', () => {
+  it('未授权的查询错误显示管理端 token 输入', async () => {
+    vi.spyOn(api, 'listKeys').mockRejectedValue(
+      new ApiError(401, 'unauthorized', 'unauthorized'),
+    )
+    renderPage()
+
+    expect(await screen.findByTestId('admin-token-prompt', {}, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.getByTestId('admin-token-input')).toHaveAttribute('type', 'password')
+    expect(screen.getByText(/无法加载密钥/)).toBeInTheDocument()
   })
 })

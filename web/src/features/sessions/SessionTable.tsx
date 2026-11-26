@@ -3,6 +3,8 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { cn } from '../../lib/cn'
 import { formatBytes, formatEpochRelative } from '../../lib/format'
 import type { SessionSummary } from '../../lib/types'
+import type { SessionCopyFilterStatus } from './presentation'
+import { SESSION_COPY_FILTER_LABEL } from './presentation'
 
 export const SESSION_GRID =
   'grid grid-cols-[28px_minmax(160px,2fr)_124px_68px_84px_120px] items-center gap-3 px-4'
@@ -17,6 +19,8 @@ export interface SessionTableProps {
   sessions: SessionSummary[]
   selected: Set<string>
   nowMs: number
+  /** sourceSessionId → 复制状态（来自会话关联组）。 */
+  copyStatuses?: Map<string, SessionCopyFilterStatus>
   onToggle: (id: string) => void
   onToggleAll: () => void
   onOpen: (session: SessionSummary) => void
@@ -26,12 +30,14 @@ function Row({
   session,
   checked,
   nowMs,
+  copyStatus,
   onToggle,
   onOpen,
 }: {
   session: SessionSummary
   checked: boolean
   nowMs: number
+  copyStatus?: SessionCopyFilterStatus
   onToggle: (id: string) => void
   onOpen: (session: SessionSummary) => void
 }) {
@@ -56,15 +62,33 @@ function Row({
         />
       </div>
       <div role="cell" className="min-w-0">
-        <button
-          type="button"
-          onClick={() => onOpen(session)}
-          className="block w-full truncate text-left text-slate-800 hover:text-indigo-600 hover:underline dark:text-slate-100 dark:hover:text-indigo-300"
-          title={session.title}
-          data-testid={`session-open-${session.id}`}
-        >
-          {session.title || session.id}
-        </button>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onOpen(session)}
+            className="min-w-0 flex-1 truncate text-left text-slate-800 hover:text-indigo-600 hover:underline dark:text-slate-100 dark:hover:text-indigo-300"
+            title={session.title}
+            data-testid={`session-open-${session.id}`}
+          >
+            {session.title || session.id}
+          </button>
+          {copyStatus ? (
+            <span
+              data-testid={`session-copy-${session.id}`}
+              className={cn(
+                'shrink-0 rounded px-1 py-0.5 text-[10px] font-medium ring-1 ring-inset',
+                copyStatus === 'copied'
+                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/30'
+                  : copyStatus === 'conflict'
+                    ? 'bg-amber-50 text-amber-700 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30'
+                    : 'bg-rose-50 text-rose-700 ring-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/30',
+              )}
+              title={SESSION_COPY_FILTER_LABEL[copyStatus]}
+            >
+              {SESSION_COPY_FILTER_LABEL[copyStatus]}
+            </span>
+          ) : null}
+        </div>
         <div className="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">
           {session.id}
         </div>
@@ -90,6 +114,7 @@ export function SessionTable({
   sessions,
   selected,
   nowMs,
+  copyStatuses,
   onToggle,
   onToggleAll,
   onOpen,
@@ -173,6 +198,7 @@ export function SessionTable({
                 session={session}
                 checked={selected.has(session.id)}
                 nowMs={nowMs}
+                copyStatus={copyStatuses?.get(session.id)}
                 onToggle={onToggle}
                 onOpen={onOpen}
               />

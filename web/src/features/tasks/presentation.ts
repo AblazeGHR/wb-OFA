@@ -3,13 +3,12 @@ import type { CheckinKind, CheckinLogStatus } from '../../lib/types'
 
 export const CHECKIN_KIND_LABEL: Record<CheckinKind, string> = {
   checkin: '签到',
-  travel: '出行',
   active: '活跃',
   keepalive: '保活',
 }
 
 /** 筛选项顺序：先签到，其余按调度频率。 */
-export const CHECKIN_KIND_OPTIONS: CheckinKind[] = ['checkin', 'active', 'keepalive', 'travel']
+export const CHECKIN_KIND_OPTIONS: CheckinKind[] = ['checkin', 'active', 'keepalive']
 
 export const CHECKIN_STATUS_LABEL: Record<CheckinLogStatus, string> = {
   ok: '成功',

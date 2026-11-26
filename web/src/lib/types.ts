@@ -32,6 +32,12 @@ export interface CreditPackage {
    * 只有明确等于 expired/expiring 的字符串才参与判定，其余一律按 expireAt 推导。
    */
   status?: string | number | null
+  /** 已用积分；缺失时用 capacity - remaining 兜底。 */
+  used?: number | null
+  /** 后端判定的临期标记，优先于 expireAt 推导。 */
+  expiringSoon?: boolean | null
+  /** 后端判定的已过期标记，优先于 expireAt 推导。 */
+  expired?: boolean | null
 }
 
 /** 积分快照；契约允许 `credits` 整体为 null（从未查询）。 */
@@ -190,8 +196,8 @@ export type SettingsPatch = {
   autoRotate?: Partial<AutoRotateSettings>
 }
 
-/** 任务日志类型；travel 来自 DB schema 的 checkin_logs.kind。 */
-export type CheckinKind = 'checkin' | 'travel' | 'active' | 'keepalive'
+/** 任务日志类型；旅行/抽奖/红包不在产品目标内，UI 不再提供。 */
+export type CheckinKind = 'checkin' | 'active' | 'keepalive'
 
 export type CheckinLogStatus = 'ok' | 'already' | 'failed' | 'skipped'
 
@@ -236,8 +242,10 @@ export interface ClientProbe {
   running: boolean
   /** false 表示当前平台拿不到进程状态，`running` 只是未知。 */
   runningKnown: boolean
-  /** OFA 账号 id；客户端本地只有 uid，无法可靠映射，通常为 null。 */
+  /** 单个当前账号 id（旧字段；真实后端常为 null）。 */
   accountId: string | null
+  /** 该客户端里探测到的全部 OFA 账号 id；优先用它判断“当前账号”。 */
+  accountIds?: string[]
   version: string | null
   /** 当前平台是否支持对该客户端切号。 */
   supported: boolean
@@ -812,7 +820,8 @@ export interface RateLimitAccount {
 
 /** GET /api/rate-limits —— 本机网关日志聚合出的模型限额。 */
 export interface RateLimitsResponse {
-  scannedAt: number
+  /** ISO 8601 时间戳（后端契约）。 */
+  scannedAt: string
   source: string
   accounts: RateLimitAccount[]
 }

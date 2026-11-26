@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SessionsPage from './SessionsPage'
 import { ToastProvider } from '../ui/toast'
 import { ApiError, api } from '../../lib/api'
@@ -26,6 +26,10 @@ beforeEach(() => {
     latencyMs: 0,
     sessionIds: { workbuddy: ['s1', 's2-dup', 's3-err'], ide: ['i1'] },
   })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('会话页 · 列表', () => {
@@ -127,7 +131,7 @@ describe('会话页 · 复制', () => {
   })
 
   it('复制冲突 409 时给出明确文案', async () => {
-    vi.spyOn(api, 'copySessions').mockRejectedValueOnce(
+    vi.spyOn(api, 'copySessions').mockRejectedValue(
       new ApiError(409, 'session_copy_in_progress', '已有会话复制任务在执行'),
     )
     renderPage()
@@ -175,5 +179,103 @@ describe('会话页 · 客户端范围', () => {
       expect(requests.at(-1)?.path).toContain('client=vscode')
     })
     await waitFor(() => expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(4))
+  })
+})
+
+describe('会话页 · 401', () => {
+  it('未授权的查询错误显示管理端 token 输入', async () => {
+    vi.spyOn(api, 'listSessions').mockRejectedValue(
+      new ApiError(401, 'unauthorized', 'unauthorized'),
+    )
+    renderPage()
+
+    expect(await screen.findByTestId('admin-token-prompt', {}, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.getByTestId('admin-token-input')).toHaveAttribute('type', 'password')
+    expect(screen.getByText(/无法读取会话/)).toBeInTheDocument()
+  })
+})
+
+function copyLink(sourceSessionId: string, status: string) {
+  return {
+    id: `link-${sourceSessionId}`,
+    client: 'workbuddy',
+    sourceAccountId: 'acc_mock_cn_01',
+    sourceSessionId,
+    title: sourceSessionId,
+    baselineHash: 'hash',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    copies: [
+      {
+        accountId: 'acc_mock_ai_01',
+        sessionId: `${sourceSessionId}-copy`,
+        baselineHash: 'hash',
+        status,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+  }
+}
+
+describe('会话页 · 复制状态与排序', () => {
+  it('表格显示复制状态，并按状态筛选', async () => {
+    resetMock({
+      enabled: true,
+      latencyMs: 0,
+      sessionIds: { workbuddy: ['s1', 's2-dup', 's3-err'] },
+      sessionLinks: {
+        links: [
+          copyLink('s1', 'appended'),
+          copyLink('s2-dup', 'conflict'),
+          copyLink('s3-err', 'error'),
+        ],
+      },
+    })
+    renderPage()
+
+    await screen.findAllByTestId(/^session-row-/)
+    expect(screen.getByTestId('session-copy-s1')).toHaveTextContent('已复制')
+    expect(screen.getByTestId('session-copy-s2-dup')).toHaveTextContent('冲突')
+    expect(screen.getByTestId('session-copy-s3-err')).toHaveTextContent('失败')
+
+    fireEvent.change(screen.getByTestId('sessions-status'), { target: { value: 'conflict' } })
+    await waitFor(() => expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(1))
+    expect(screen.getByTestId('session-row-s2-dup')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('sessions-status'), { target: { value: 'failed' } })
+    await waitFor(() => expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(1))
+    expect(screen.getByTestId('session-row-s3-err')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('sessions-status'), { target: { value: 'copied' } })
+    await waitFor(() => expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(1))
+    expect(screen.getByTestId('session-row-s1')).toBeInTheDocument()
+  })
+
+  it('状态筛选无结果时给出空态', async () => {
+    resetMock({
+      enabled: true,
+      latencyMs: 0,
+      sessionIds: { workbuddy: ['s1'] },
+      sessionLinks: { links: [] },
+    })
+    renderPage()
+    await screen.findAllByTestId(/^session-row-/)
+
+    fireEvent.change(screen.getByTestId('sessions-status'), { target: { value: 'conflict' } })
+
+    expect(await screen.findByTestId('sessions-filter-empty')).toBeInTheDocument()
+    expect(screen.queryAllByTestId(/^session-row-/)).toHaveLength(0)
+  })
+
+  it('支持最近/最早排序', async () => {
+    renderPage()
+    await screen.findAllByTestId(/^session-row-/)
+
+    fireEvent.change(screen.getByTestId('sessions-sort'), { target: { value: 'oldest' } })
+
+    await waitFor(() => {
+      const rows = screen.getAllByTestId(/^session-row-/)
+      expect(rows[0]).toHaveAttribute('data-testid', 'session-row-s3-err')
+    })
   })
 })

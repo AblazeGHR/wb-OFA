@@ -295,6 +295,15 @@ describe('mock 签到任务', () => {
     expect(accounts.every((account) => account.lastCheckinAt !== null)).toBe(true)
   })
 
+  it('模型限额 scannedAt 返回 ISO 字符串', async () => {
+    useMock()
+
+    const result = await api.listRateLimits()
+    expect(typeof result.scannedAt).toBe('string')
+    expect(Number.isNaN(Date.parse(result.scannedAt))).toBe(false)
+    expect(result.source).toBe('gateway')
+  })
+
   it('单账号签到 job.total 为 1，未知账号 404', async () => {
     useMock()
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
+import { linkQueryKey } from '../links/queries'
 import { isTerminalJobStatus } from '../../lib/format'
 import type { Job, SessionCopyRequest, SessionDetail, SessionsClient, SessionsResponse } from '../../lib/types'
 import { useJobPolling } from '../jobs/useJobPolling'
@@ -70,6 +71,8 @@ export function useSessionCopyJob(): SessionCopyController {
     if (settledRef.current === jobIdValue) return
     settledRef.current = jobIdValue
     void queryClient.invalidateQueries({ queryKey: sessionsQueryKey })
+    // 复制任务可能生成关联组；刷新后会话页的复制状态徽标才会出现
+    void queryClient.invalidateQueries({ queryKey: linkQueryKey })
   }, [jobIdValue, jobStatus, queryClient])
 
   const start = useCallback(

@@ -9,7 +9,8 @@ import { Button } from '../../app/ui/Button'
 import { Dialog } from '../../app/ui/Dialog'
 import { Skeleton } from '../../app/ui/Skeleton'
 import { useToast } from '../../app/ui/toast'
-import { IconAlert, IconKey, IconRefresh } from '../../app/ui/icons'
+import { IconKey, IconRefresh } from '../../app/ui/icons'
+import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import { KeySecretDialog } from '../../features/gateway/KeySecretDialog'
 import { CreateKeyDialog } from '../../features/gateway/CreateKeyDialog'
 import { KeyDetailPanel } from '../../features/gateway/KeyDetailPanel'
@@ -138,18 +139,12 @@ export default function KeysPage() {
       </div>
 
       {isError ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-        >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载密钥：{describeError(error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
-            重试
-          </Button>
-        </div>
+        <ApiErrorBanner
+          error={error}
+          title={<>无法加载密钥：{describeError(error)}</>}
+          onRetry={() => void refetch()}
+          testId="keys-error"
+        />
       ) : null}
 
       {isPending ? (

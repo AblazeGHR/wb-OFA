@@ -142,7 +142,7 @@ interface MockState {
   clients: ClientProbe[]
   sidecarDown: boolean
   rateLimits: RateLimitAccount[]
-  rateLimitScannedAt: number
+  rateLimitScannedAt: string
   switchRestartRequired: boolean
   sessions: Map<string, SessionSummary[]>
   sessionCounts: { workbuddy: number; ide: number; vscode: number }
@@ -178,16 +178,17 @@ export const DEFAULT_SETTINGS: Settings = {
 /** 五端默认探测结果：CLI 仅国内版可用，jetbrains/vscode 标记为支持但未安装。 */
 function defaultClients(): ClientProbe[] {
   return [
-    { target: 'workbuddy', installed: true, running: true, runningKnown: true, accountId: null, version: '5.5.3', supported: true },
-    { target: 'ide', installed: true, running: false, runningKnown: true, accountId: null, version: '1.2.0', supported: true },
-    { target: 'cli', installed: true, running: false, runningKnown: true, accountId: 'acc_mock_ai_01', version: '0.9.4', supported: true },
-    { target: 'vscode', installed: false, running: false, runningKnown: true, accountId: null, version: null, supported: true },
+    { target: 'workbuddy', installed: true, running: true, runningKnown: true, accountId: null, accountIds: [], version: '5.5.3', supported: true },
+    { target: 'ide', installed: true, running: false, runningKnown: true, accountId: null, accountIds: ['acc_mock_cn_01', 'acc_mock_ai_01'], version: '1.2.0', supported: true },
+    { target: 'cli', installed: true, running: false, runningKnown: true, accountId: 'acc_mock_ai_01', accountIds: ['acc_mock_ai_01'], version: '0.9.4', supported: true },
+    { target: 'vscode', installed: false, running: false, runningKnown: true, accountId: null, accountIds: [], version: null, supported: true },
     {
       target: 'jetbrains',
       installed: false,
       running: false,
       runningKnown: false,
       accountId: null,
+      accountIds: [],
       version: null,
       supported: false,
       detail: { reason: '当前平台未实现' },
@@ -209,7 +210,6 @@ const LOG_SEEDS: LogSeed[] = [
   { kind: 'active', status: 'ok', message: '活跃任务完成' },
   { kind: 'keepalive', status: 'ok', message: '保活检查通过' },
   { kind: 'checkin', status: 'already', message: '今日已签到' },
-  { kind: 'travel', status: 'ok', message: '出行任务完成' },
   { kind: 'keepalive', status: 'skipped', message: '未到调度时间' },
   { kind: 'active', status: 'failed', message: '上游超时，稍后重试' },
   { kind: 'checkin', status: 'ok', message: '签到成功 +5 积分' },
@@ -417,7 +417,7 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     clients: structuredClone(options.clients ?? defaultClients()),
     sidecarDown: options.sidecarDown ?? false,
     rateLimits: structuredClone(options.rateLimits ?? defaultRateLimits()),
-    rateLimitScannedAt: nowMs(),
+    rateLimitScannedAt: nowIso(),
     switchRestartRequired: options.switchRestartRequired ?? false,
     sessions: new Map(),
     sessionCounts: {
@@ -658,7 +658,10 @@ function finishJob(jobState: MockJobState): void {
     }
     // 切号成功后，探测结果里的当前账号随之更新，clients 回源能看到变化
     for (const client of state.clients) {
-      if (target === 'all' || client.target === target) client.accountId = accountId
+      if (target === 'all' || client.target === target) {
+        client.accountId = accountId
+        client.accountIds = Array.from(new Set([...(client.accountIds ?? []), accountId]))
+      }
     }
     return
   }

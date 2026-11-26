@@ -8,7 +8,8 @@ import type { GatewayProtocol, RequestLogEntry } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
 import { Skeleton } from '../../app/ui/Skeleton'
-import { IconAlert, IconLogs, IconRefresh } from '../../app/ui/icons'
+import { IconLogs, IconRefresh } from '../../app/ui/icons'
+import { ApiErrorBanner } from '../../features/system/ApiErrorBanner'
 import { useKeys, useLogs, type LogFilters } from '../../features/gateway/queries'
 import {
   errorCodeLabel,
@@ -246,18 +247,12 @@ export default function LogsPage() {
       </div>
 
       {query.isError ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
-        >
-          <span className="flex items-center gap-2">
-            <IconAlert className="h-4 w-4 shrink-0" />
-            无法加载日志：{describeError(query.error)}
-          </span>
-          <Button size="sm" variant="secondary" onClick={() => void query.refetch()}>
-            重试
-          </Button>
-        </div>
+        <ApiErrorBanner
+          error={query.error}
+          title={<>无法加载日志：{describeError(query.error)}</>}
+          onRetry={() => void query.refetch()}
+          testId="logs-error"
+        />
       ) : null}
 
       {query.isPending ? (

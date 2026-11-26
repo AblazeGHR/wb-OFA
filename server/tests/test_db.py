@@ -27,10 +27,11 @@ EXPECTED_TABLES = {
     'audit_logs',
     'session_links',
     'session_link_copies',
+    'scheduler_runs',
     'schema_version',
 }
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def make_db(tmp_path) -> Database:

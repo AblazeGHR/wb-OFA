@@ -22,6 +22,16 @@ from typing import Any
 
 from .ids import now_iso
 from .jobs import JobService
+from .scheduler_runs import (
+    COMPLETE_STATUSES,
+    STATUS_DONE,
+    STATUS_FAILED,
+    STATUS_RETRYING,
+    STATUS_RUNNING,
+    STATUS_SKIPPED,
+    SchedulerRunStore,
+    slot_time,
+)
 from .settings_store import AutoRotateConfig, SchedulerConfig, SettingsStore, TASK_NAMES
 from .tasks import TaskService
 
@@ -29,8 +39,13 @@ log = logging.getLogger(__name__)
 
 # 单次睡眠上限：即便没有任务也要周期性醒来重算（时钟跳变、系统休眠）
 MAX_SLEEP_SEC = 900.0
-# 启动/唤醒时只执行「刚刚过去这么久」的槽，更早的直接作废
+# 运行中的 `_due` 只认「刚刚过去这么久」的槽；更早的由启动补跑逻辑处理
 CATCH_UP_SEC = 120.0
+# 启动补跑窗口：只补最近一个未完成槽，且不能早于 6 小时
+CATCH_UP_WINDOW_SEC = 6 * 3600.0
+# 失败重试：5 / 10 / 20 分钟，最多 3 次重试（首跑 + 3 次重试 = 4 次执行）
+RETRY_DELAYS_MIN = (5, 10, 20)
+MAX_RETRIES = 3
 
 TASK_ORDER = ('checkin', 'keepalive', 'active')
 
@@ -71,6 +86,17 @@ class TaskRuntime:
 
 
 @dataclass
+class PendingRun:
+    """待执行/待重试的一轮调度（重试排期只在内存；重启后按补跑规则重判）。"""
+
+    name: str
+    slot: datetime
+    key: str
+    attempt: int  # 已使用的重试次数（0 = 首跑）
+    next_at: datetime
+
+
+@dataclass
 class RotateRuntime:
     config: AutoRotateConfig | None = None
     next_at: datetime | None = None
@@ -89,6 +115,7 @@ class Scheduler:
         *,
         job_timeout: float = 1800.0,
         now_fn: Any = None,
+        run_store: SchedulerRunStore | None = None,
     ) -> None:
         self.tasks = tasks
         self.settings_store = settings_store
@@ -100,6 +127,9 @@ class Scheduler:
         self._stopping = False
         self._runtime: dict[str, TaskRuntime] = {name: TaskRuntime() for name in TASK_NAMES}
         self._rotate = RotateRuntime()
+        # 假 jobs（单测）没有 db 时退化为进程内记录；真实 runtime 传同一个 Database
+        self.run_store = run_store or SchedulerRunStore(getattr(jobs, 'db', None))
+        self._pending: dict[str, PendingRun] = {}
         self._unsubscribe = settings_store.subscribe(self._on_settings_changed)
 
     # ── 生命周期 ─────────────────────────────────────────
@@ -112,7 +142,7 @@ class Scheduler:
             return
         self._stopping = False
         now = self._now()
-        self._prime_slots(now)
+        self._plan_startup(now)
         self._schedule_rotate(now)
         self._loop_task = asyncio.create_task(self._loop(), name='ofa-scheduler')
         log.info('调度器已启动：%s', self._describe_plan())
@@ -200,9 +230,26 @@ class Scheduler:
                 await asyncio.sleep(5)
 
     async def _tick(self) -> None:
+        # 先清再算：上一轮执行/计算期间到来的热更新不能被下面的 clear 吞掉
+        # （旧实现在算完超时后才 clear，导致设置变更可能丢一次唤醒）。
+        self._wake.clear()
         now = self._now()
         if self._rotate_due(now):
             await self._run_rotate(now)
+
+        pending = sorted(
+            (item for item in self._pending.values() if item.next_at <= now),
+            key=lambda item: item.next_at,
+        )
+        if pending:
+            for item in pending:
+                if self._stopping:
+                    return
+                if not self.plan().task(item.name).enabled:
+                    self._pending.pop(item.key, None)
+                    continue
+                await self._run(item.name, item.key, slot=item.slot, attempt=item.attempt)
+            return
 
         due = self._due(now)
         if due:
@@ -220,11 +267,11 @@ class Scheduler:
         ]
         if self._rotate.next_at is not None:
             upcoming.append(self._rotate.next_at)
+        upcoming.extend(item.next_at for item in self._pending.values())
         if upcoming:
             timeout = min(MAX_SLEEP_SEC, max(1.0, (min(upcoming) - now).total_seconds()))
         else:
             timeout = MAX_SLEEP_SEC
-        self._wake.clear()
         try:
             await asyncio.wait_for(self._wake.wait(), timeout=timeout)
         except asyncio.TimeoutError:
@@ -252,6 +299,7 @@ class Scheduler:
         return due
 
     def _prime_slots(self, now: datetime) -> None:
+        """热更新用：把今天已过的槽记成「已处理」，避免改设置就触发补跑。"""
         plan = self.plan()
         for name in TASK_ORDER:
             schedule = plan.task(name)
@@ -259,35 +307,161 @@ class Scheduler:
             if slot is not None:
                 self._runtime[name].last_slot = slot_key(name, slot)
 
-    async def _run(self, name: str, key: str | None = None) -> None:
+    def _plan_startup(self, now: datetime) -> None:
+        """启动补跑：每任务最多补「最近一个未完成槽」，且必须在 6 小时内。
+
+        - 已完成（done/failed/skipped）的槽不重跑；
+        - 更早的未完成槽直接标 skipped（不做历史全量重放）；
+        - 最近一个未完成槽若在窗口内，排一个立即执行的待办；超出窗口标 skipped。
+        """
+        plan = self.plan()
+        day = now.date().isoformat()
+        for name in TASK_ORDER:
+            schedule = plan.task(name)
+            if not schedule.enabled or not schedule.times:
+                continue
+            slots = sorted(
+                moment for moment in (_at(item, now) for item in schedule.times) if moment <= now
+            )
+            if not slots:
+                continue
+            records = {
+                record['slot_time']: record for record in self.run_store.list_day(name, day)
+            }
+            incomplete = [
+                slot
+                for slot in slots
+                if records.get(slot_time(slot), {}).get('status') not in COMPLETE_STATUSES
+            ]
+            latest = slots[-1]
+            self._runtime[name].last_slot = slot_key(name, latest)
+            if not incomplete:
+                continue
+            target = incomplete[-1]
+            for older in incomplete[:-1]:
+                self.run_store.upsert(
+                    name, older, STATUS_SKIPPED, last_error='superseded_by_newer_slot'
+                )
+                log.info('启动补跑：%s 更早的槽 %s 标记跳过', name, slot_key(name, older))
+            if (now - target).total_seconds() <= CATCH_UP_WINDOW_SEC:
+                key = slot_key(name, target)
+                self._pending[key] = PendingRun(name, target, key, 0, now)
+                self._runtime[name].last_slot = key
+                log.info('启动补跑：%s 补跑最近未完成槽 %s', name, key)
+            else:
+                self.run_store.upsert(
+                    name, target, STATUS_SKIPPED, last_error='catch_up_expired'
+                )
+                log.info('启动补跑：%s 的槽 %s 超过 6 小时，跳过', name, slot_key(name, target))
+
+    async def _run(
+        self,
+        name: str,
+        key: str | None = None,
+        *,
+        slot: datetime | None = None,
+        attempt: int = 0,
+    ) -> None:
         runtime = self._runtime[name]
-        if key is None:  # 直接调用（测试/手动）时按当前时刻补算槽键，保证幂等
+        if slot is None:  # 直接调用（测试/手动）时按当前时刻补算槽键，保证幂等
             slot = latest_slot(self.plan().task(name).times, self._now())
             key = slot_key(name, slot) if slot is not None else None
+        elif key is None:
+            key = slot_key(name, slot)
         if key is not None:
             runtime.last_slot = key
+            self._pending.pop(key, None)
         runtime.last_run_at = now_iso()
+        if slot is not None:
+            self.run_store.upsert(name, slot, STATUS_RUNNING, attempts=attempt)
+
         try:
             job_id, created = self.tasks.submit(name)
         except Exception as exc:  # noqa: BLE001 - 提交失败只影响本轮
             runtime.last_skipped = f'submit_error:{type(exc).__name__}'
             log.warning('调度任务 %s 提交失败：%s', name, type(exc).__name__)
+            self._record_failure(
+                name, slot, key, attempt, f'提交失败：{type(exc).__name__}', runtime
+            )
             return
         if job_id is None:
             runtime.last_skipped = 'no_account'
             log.info('调度任务 %s 跳过：没有可处理账号', name)
+            if slot is not None:
+                self.run_store.upsert(
+                    name, slot, STATUS_SKIPPED, attempts=attempt, last_error='no_account'
+                )
             return
         runtime.last_job_id = job_id
         if not created:
             runtime.last_skipped = 'already_running'
             log.info('调度任务 %s 已在执行（%s），本轮跳过', name, job_id)
+            if slot is not None:
+                self.run_store.upsert(
+                    name, slot, STATUS_SKIPPED, attempts=attempt, last_error='already_running'
+                )
             return
         runtime.last_skipped = None
         finished = await self.jobs.wait(job_id, timeout=self.job_timeout)
+        job = self.jobs.get(job_id) if finished and hasattr(self.jobs, 'get') else None
+        status = str(job.get('status') or '') if isinstance(job, dict) else ''
         if not finished:
-            log.warning('调度任务 %s 超过 %ss 未结束（job=%s）', name, int(self.job_timeout), job_id)
-        else:
+            self._record_failure(
+                name,
+                slot,
+                key,
+                attempt,
+                f'超过 {int(self.job_timeout)}s 未结束（job={job_id}）',
+                runtime,
+            )
+            return
+        if status in ('', 'done'):
+            if slot is not None:
+                self.run_store.upsert(name, slot, STATUS_DONE, attempts=attempt)
             log.info('调度任务 %s 结束（job=%s）', name, job_id)
+            return
+        error = job.get('error') if isinstance(job, dict) else None
+        message = ''
+        if isinstance(error, dict):
+            message = str(error.get('message') or error.get('code') or '')
+        self._record_failure(
+            name, slot, key, attempt, message or f'任务状态 {status}', runtime
+        )
+
+    def _record_failure(
+        self,
+        name: str,
+        slot: datetime | None,
+        key: str | None,
+        attempt: int,
+        message: str,
+        runtime: TaskRuntime,
+    ) -> None:
+        """失败落库 + 排重试（5/10/20 分钟，最多 3 次）。"""
+        if slot is None or key is None:
+            runtime.last_skipped = 'failed'
+            return
+        if attempt < MAX_RETRIES:
+            delay = RETRY_DELAYS_MIN[attempt]
+            next_at = self._now() + timedelta(minutes=delay)
+            self.run_store.upsert(
+                name, slot, STATUS_RETRYING, attempts=attempt + 1, last_error=message
+            )
+            self._pending[key] = PendingRun(name, slot, key, attempt + 1, next_at)
+            runtime.last_skipped = f'retry_in_{delay}m'
+            log.warning(
+                '调度任务 %s 失败（%s），%s 分钟后重试（第 %s/%s 次）',
+                name,
+                message,
+                delay,
+                attempt + 1,
+                MAX_RETRIES,
+            )
+            return
+        self.run_store.upsert(name, slot, STATUS_FAILED, attempts=attempt, last_error=message)
+        self._pending.pop(key, None)
+        runtime.last_skipped = 'failed'
+        log.warning('调度任务 %s 失败且重试耗尽：%s', name, message)
 
     # ── 自动轮换 ─────────────────────────────────────────
     def _schedule_rotate(self, now: datetime) -> None:

@@ -59,6 +59,18 @@ async def test_daily_checkin_already_by_message(settings) -> None:
     assert result.status == 'already'
 
 
+async def test_code_10001_with_failure_message_is_not_already(settings) -> None:
+    """上游会用 10001 表示“本次失败”，不能只看业务码判成已签到。"""
+    client = CheckinClient(settings)
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(CN_CHECKIN).mock(
+            return_value=httpx.Response(200, json={'code': 10001, 'msg': '签到失败，请稍后重试'})
+        )
+        result = await client.daily_checkin('cn', SECRETS)
+    assert result.status == 'failed'
+    assert result.ok is False
+
+
 async def test_daily_checkin_ai_is_skipped_without_request(settings) -> None:
     client = CheckinClient(settings)
     with respx.mock(assert_all_called=False) as mock:

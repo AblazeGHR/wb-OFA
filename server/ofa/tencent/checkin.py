@@ -41,6 +41,9 @@ ALREADY_CHECKIN_CODE = 10001
 _ALREADY_KEYWORDS = ('已签到', 'already', 'repeat', 'duplicate')
 _NOT_ENOUGH_KEYWORDS = ('天数不足', '未达标', 'not enough', 'not eligible')
 _INACTIVE_KEYWORDS = ('未开启', '未开放', '已过期', 'inactive', 'not enabled', 'not available')
+# 上游有时用 code=10001 表示「本次请求失败」（文案含“失败/稍后重试”），
+# 不能只凭业务码判成「已签到」，否则会把失败静默记为成功。
+_FAILURE_KEYWORDS = ('失败', '稍后重试', 'error', 'fail', 'retry')
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +201,8 @@ class CheckinClient:
         message = _response_message(response, code)
         if code in (0, 200):
             return CheckinResult('ok', '签到成功', code)
+        if _has_keyword(message, _FAILURE_KEYWORDS) and not _has_keyword(message, _ALREADY_KEYWORDS):
+            return CheckinResult('failed', message or f'签到失败（code={code}）', code)
         if code == ALREADY_CHECKIN_CODE or _has_keyword(message, _ALREADY_KEYWORDS):
             # 幂等：今日已签到属正常，不报错、不改变任何状态
             return CheckinResult('already', message or '今日已签到', code)

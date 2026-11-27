@@ -1118,6 +1118,7 @@ function handleListJobs(search: URLSearchParams): MockResult {
 }
 
 const SWITCH_TARGETS = ['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains', 'all']
+const LOGOUT_TARGETS = ['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains']
 const SESSION_CLIENTS: SessionsClient[] = ['workbuddy', 'ide', 'vscode']
 
 function sidecarGuard(): MockResult | null {
@@ -1144,6 +1145,36 @@ function sessionsFor(client: SessionsClient, accountId: string): SessionSummary[
   }))
   state.sessions.set(cacheKey, sessions)
   return sessions
+}
+
+function handleClientLogout(body: unknown): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  if (typeof body !== 'object' || body === null) {
+    return { status: 422, body: errorBody('invalid_request', '请求体必须是对象') }
+  }
+  const payload = body as { target?: unknown; variant?: unknown }
+  const target = String(payload.target ?? '')
+  if (!LOGOUT_TARGETS.includes(target)) {
+    return { status: 422, body: errorBody('invalid_request', 'target 非法') }
+  }
+  if (payload.variant !== 'cn' && payload.variant !== 'ai') {
+    return { status: 422, body: errorBody('invalid_request', 'variant 非法') }
+  }
+  const client = state.clients.find((entry) => entry.target === target)
+  if (!client) {
+    return { status: 404, body: errorBody('client_not_found', '客户端不存在') }
+  }
+  if (client.running && client.runningKnown) {
+    return {
+      status: 409,
+      body: errorBody('client_running', `${target} 正在运行，请先退出应用`),
+    }
+  }
+  // 模拟清理本机登录态：探测结果里不再有账号
+  client.accountId = null
+  client.accountIds = []
+  return { status: 200, body: { ok: true } }
 }
 
 function handleClients(): MockResult {
@@ -1364,6 +1395,10 @@ function handleRequest(request: MockRequest): MockResult {
 
   if (path === '/api/clients' && method === 'GET') {
     return handleClients()
+  }
+
+  if (path === '/api/clients/logout' && method === 'POST') {
+    return handleClientLogout(request.body)
   }
 
   if (path === '/api/rate-limits' && method === 'GET') {

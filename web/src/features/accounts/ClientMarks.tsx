@@ -54,12 +54,14 @@ export interface ClientIconGroupProps {
   /** 正在切换的目标端（只有它显示 spinner）。 */
   switchingTarget: ClientTarget | null
   onSwitch: (target: ClientTarget) => void
+  /** 点击已点亮的端：退出该应用登录。 */
+  onLogout: (target: ClientTarget) => void
   disabled?: boolean
   className?: string
 }
 
 /**
- * 卡片头的五端客户端图标组：点击即直连切号。
+ * 卡片头的五端客户端图标组：非当前端点击直连切号，当前端点击退出该应用登录。
  *
  * - **当前账号：绿色描边/淡绿底 + 右上绿色勾角标**（wb-switch 同款结构，
  *   只把主色换成绿色，避免与 OFA 的靛蓝主色混淆）；
@@ -74,6 +76,7 @@ export function ClientIconGroup({
   busy,
   switchingTarget,
   onSwitch,
+  onLogout,
   disabled = false,
   className,
 }: ClientIconGroupProps) {
@@ -90,12 +93,12 @@ export function ClientIconGroup({
         const unavailable = !probe || !probe.installed || !probe.supported
         const switching = switchingTarget === target
         const status = clientStatusText(probe)
-        const hint = active
-          ? `${CLIENT_LABEL[target]}：当前账号 · ${status}`
-          : unavailable
-            ? `${CLIENT_LABEL[target]}：${!probe ? '状态未知' : !probe.installed ? '未安装' : '当前平台不支持切号'}`
-            : busy
-              ? `${CLIENT_LABEL[target]}：切号进行中，请稍候`
+        const hint = unavailable
+          ? `${CLIENT_LABEL[target]}：${!probe ? '状态未知' : !probe.installed ? '未安装' : '当前平台不支持切号'}`
+          : busy
+            ? `${CLIENT_LABEL[target]}：操作进行中，请稍候`
+            : active
+              ? `点击退出 ${CLIENT_LABEL[target]} 登录`
               : `切换到 ${CLIENT_LABEL[target]}（${status}）`
         const Mark = markFor(target, variant)
 
@@ -110,8 +113,8 @@ export function ClientIconGroup({
               aria-pressed={active}
               aria-label={hint}
               title={hint}
-              disabled={disabled || unavailable || active || busy}
-              onClick={() => onSwitch(target)}
+              disabled={disabled || unavailable || busy}
+              onClick={() => (active ? onLogout(target) : onSwitch(target))}
               className={cn(
                 'relative grid size-7 place-items-center rounded-lg border transition-colors',
                 'disabled:cursor-not-allowed',
@@ -141,7 +144,11 @@ export function ClientIconGroup({
               role="tooltip"
               className="pointer-events-none absolute right-0 top-full z-30 mt-1.5 hidden whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-600 shadow-lg group-hover/client:block dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
             >
-              {CLIENT_LABEL[target]} · {active ? `当前账号 · ${status}` : status}
+              {busy
+                ? '操作进行中，请稍候'
+                : active
+                  ? `点击退出 ${CLIENT_LABEL[target]} 登录`
+                  : `${CLIENT_LABEL[target]} · ${status}`}
             </span>
           </span>
         )

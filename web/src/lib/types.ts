@@ -254,6 +254,16 @@ export interface ClientProbe {
   detail?: Record<string, unknown>
 }
 
+/** POST /api/clients/logout —— 清除某个客户端本机的登录态。 */
+export interface ClientLogoutRequest {
+  target: ClientTarget
+  variant: Variant
+}
+
+export interface ClientLogoutResponse {
+  ok: boolean
+}
+
 /** GET /api/clients */
 export interface ClientsResponse {
   clients: ClientProbe[]

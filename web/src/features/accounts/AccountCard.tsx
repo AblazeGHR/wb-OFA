@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { cn } from '../../lib/cn'
 import {
   formatClock,
@@ -12,9 +13,12 @@ import {
   variantLabel,
 } from '../../lib/format'
 import { useNow } from '../../lib/clock'
+import { ApiError, api, describeError } from '../../lib/api'
 import type { Account, ClientProbe, ClientTarget, Job, RateLimitEntry } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
+import { Dialog } from '../../app/ui/Dialog'
+import { useToast } from '../../app/ui/toast'
 import {
   IconArrowRight,
   IconCheck,
@@ -26,6 +30,8 @@ import {
   IconTrash,
 } from '../../app/ui/icons'
 import { ClientIconGroup, probeHasAccount } from './ClientMarks'
+import { CLIENT_LABEL } from '../clients/presentation'
+import { clientsQueryKey } from '../clients/queries'
 import { CreditPackageRow, CreditPackagesDialog } from './CreditPackages'
 import { RateLimitChip } from './RateLimitChip'
 import { sortedCreditPackages, statusTone } from './presentation'
@@ -107,8 +113,30 @@ export function AccountCard({
   const refresh = useAccountJob('credits')
   const checkin = useAccountJob('checkin')
   const now = useNow()
+  const queryClient = useQueryClient()
+  const toast = useToast()
   const [packagesOpen, setPackagesOpen] = useState(false)
+  const [logoutTarget, setLogoutTarget] = useState<ClientTarget | null>(null)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
   const menuRef = useRef<HTMLDetailsElement>(null)
+
+  const logout = useMutation({
+    mutationFn: (target: ClientTarget) =>
+      api.logoutClient({ target, variant: account.variant }),
+    onSuccess: (_response, target) => {
+      toast.push(`已退出 ${CLIENT_LABEL[target]} 登录`, 'success')
+      void queryClient.invalidateQueries({ queryKey: clientsQueryKey })
+      setLogoutTarget(null)
+      setLogoutError(null)
+    },
+    onError: (error, target) => {
+      setLogoutError(
+        error instanceof ApiError && error.code === 'client_running'
+          ? `请先退出 ${CLIENT_LABEL[target]} 再试`
+          : describeError(error),
+      )
+    },
+  })
 
   const displayName = account.nickname || account.id
   const credits = account.credits
@@ -133,6 +161,19 @@ export function AccountCard({
   const checkinLine = jobLine(checkin.job, '签到完成', '签到中')
 
   const closeMenu = () => menuRef.current?.removeAttribute('open')
+
+  const openLogout = (target: ClientTarget) => {
+    logout.reset()
+    setLogoutError(null)
+    setLogoutTarget(target)
+  }
+
+  const closeLogout = () => {
+    if (logout.isPending) return
+    setLogoutTarget(null)
+    setLogoutError(null)
+    logout.reset()
+  }
 
   return (
     <>
@@ -194,6 +235,7 @@ export function AccountCard({
               busy={switchBusy}
               switchingTarget={switchingTarget}
               onSwitch={(target) => onDirectSwitch(account, target)}
+              onLogout={openLogout}
             />
             <details ref={menuRef} className="relative">
               <summary
@@ -408,6 +450,64 @@ export function AccountCard({
           </Button>
         </footer>
       </article>
+
+      <Dialog
+        open={logoutTarget !== null}
+        onClose={closeLogout}
+        title={logoutTarget ? `退出 ${CLIENT_LABEL[logoutTarget]} 登录？` : '退出登录'}
+        dismissible={!logout.isPending}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={closeLogout}
+              disabled={logout.isPending}
+              data-testid="logout-cancel"
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (logoutTarget) logout.mutate(logoutTarget)
+              }}
+              loading={logout.isPending}
+              data-testid="logout-confirm"
+            >
+              确认退出
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            只清除该应用保存在本机的登录态，不删除 OFA 账号。应用运行中需先退出。
+          </p>
+          <dl className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
+            <div>
+              <dt className="text-slate-400 dark:text-slate-500">账号</dt>
+              <dd className="mt-0.5 truncate font-medium text-slate-700 dark:text-slate-200">
+                {displayName}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-400 dark:text-slate-500">客户端</dt>
+              <dd className="mt-0.5 truncate font-medium text-slate-700 dark:text-slate-200">
+                {logoutTarget ? CLIENT_LABEL[logoutTarget] : '—'}
+              </dd>
+            </div>
+          </dl>
+          {logoutError ? (
+            <p
+              role="alert"
+              data-testid="logout-error"
+              className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-500/10 dark:text-rose-300"
+            >
+              {logoutError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
 
       <CreditPackagesDialog
         open={packagesOpen}

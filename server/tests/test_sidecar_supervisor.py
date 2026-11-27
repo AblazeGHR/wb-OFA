@@ -45,13 +45,22 @@ class FakeClient:
     def set_token(self, token: str | None) -> None:
         self.token = token
 
-    def __init__(self, results=None, error: Exception | None = None, default=None) -> None:
+    def __init__(
+        self,
+        results=None,
+        error: Exception | None = None,
+        default=None,
+        *,
+        clients_error: Exception | None = None,
+    ) -> None:
         self.results = list(results if results is not None else [{'ok': True}])
         self.error = error
         self.default = default if default is not None else SidecarError(
             'sidecar_unavailable', 'down', status=503
         )
+        self.clients_error = clients_error
         self.calls = 0
+        self.clients_calls = 0
 
     async def health(self):
         self.calls += 1
@@ -61,6 +70,12 @@ class FakeClient:
         if isinstance(item, Exception):
             raise item
         return item
+
+    async def clients(self):
+        self.clients_calls += 1
+        if self.clients_error is not None:
+            raise self.clients_error
+        return {'clients': []}
 
 
 def sidecar_settings(settings, tmp_path, *, autostart: bool, binary: Path | None = None):
@@ -229,3 +244,43 @@ async def test_start_adopts_already_running_sidecar(settings, tmp_path) -> None:
     assert supervisor.status == 'ready'
     assert spawned == []  # 复用外部实例，不再拉一个
     await supervisor.stop()  # 未托管的进程不 terminate
+
+
+async def test_stale_sidecar_with_wrong_token_is_replaced(settings, tmp_path, monkeypatch) -> None:
+    """旧 sidecar 的 token 与新主服务不一致时必须替换，不能只看 /health。"""
+    import ofa.sidecar.supervisor as supervisor_module
+
+    binary = tmp_path / 'ofa-sidecar.exe'
+    binary.write_bytes(b'dummy')
+    settings = dataclasses.replace(
+        settings, sidecar_autostart=True, sidecar_bin=binary, sidecar_token='new-token'
+    )
+    unauthorized = SidecarError('unauthorized', '缺少或错误的 X-OFA-Sidecar-Token', status=401)
+    client = FakeClient([{'ok': True}, {'ok': True}], clients_error=unauthorized)
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(supervisor_module, '_kill_stale_sidecar', lambda port: True)
+    supervisor = SidecarSupervisor(settings, client, spawn=lambda cmd, env: spawned.append(cmd))
+
+    assert await supervisor.start() is True
+    assert supervisor.status == 'ready'
+    assert client.clients_calls == 1
+    assert len(spawned) == 1
+
+
+async def test_stale_sidecar_not_replaced_when_kill_refused(settings, tmp_path, monkeypatch) -> None:
+    import ofa.sidecar.supervisor as supervisor_module
+
+    binary = tmp_path / 'ofa-sidecar.exe'
+    binary.write_bytes(b'dummy')
+    settings = dataclasses.replace(
+        settings, sidecar_autostart=True, sidecar_bin=binary, sidecar_token='new-token'
+    )
+    unauthorized = SidecarError('unauthorized', 'token mismatch', status=401)
+    client = FakeClient([{'ok': True}], clients_error=unauthorized)
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(supervisor_module, '_kill_stale_sidecar', lambda port: False)
+    supervisor = SidecarSupervisor(settings, client, spawn=lambda cmd, env: spawned.append(cmd))
+
+    assert await supervisor.start() is False
+    assert supervisor.status == 'down'
+    assert spawned == []

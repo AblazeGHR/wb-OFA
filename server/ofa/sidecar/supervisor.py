@@ -18,6 +18,7 @@ import logging
 import os
 import secrets
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -44,6 +45,66 @@ def _default_spawn(command: list[str], env: dict[str, str]) -> subprocess.Popen:
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
+
+
+def _listening_pid(port: int) -> int | None:
+    """Windows：返回监听指定端口的 PID；失败/非 Windows 返回 None。"""
+    if sys.platform != 'win32':
+        return None
+    try:
+        output = subprocess.run(
+            ['netstat', '-ano', '-p', 'tcp'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).stdout
+    except Exception:  # noqa: BLE001 - 诊断失败不影响主流程
+        return None
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[3].upper() != 'LISTENING':
+            continue
+        local = parts[1]
+        if local.rsplit(':', 1)[-1] == str(port):
+            try:
+                return int(parts[4])
+            except ValueError:
+                continue
+    return None
+
+
+def _kill_stale_sidecar(port: int) -> bool:
+    """只杀确认是 ofa-sidecar 的端口占用者；其它进程绝不碰。"""
+    pid = _listening_pid(port)
+    if pid is None:
+        return False
+    try:
+        info = subprocess.run(
+            ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        ).stdout.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    if 'ofa-sidecar' not in info:
+        log.warning('端口 %s 被非 ofa-sidecar 进程占用（pid=%s），不自动替换', port, pid)
+        return False
+    try:
+        subprocess.run(
+            ['taskkill', '/PID', str(pid), '/T', '/F'],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        log.warning('已终止与当前 token 不匹配的残留 sidecar（pid=%s port=%s）', pid, port)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning('终止残留 sidecar 失败：%s', type(exc).__name__)
+        return False
 
 
 class SidecarSupervisor:
@@ -109,18 +170,42 @@ class SidecarSupervisor:
             log.info('sidecar 自动启动已关闭（OFA_SIDECAR_AUTOSTART=false）')
             self._state = 'stopped'
             return False
-        # 端口上已经有 sidecar（外部脚本/上一次未被回收）：直接复用，不再拉第二个
+        # 端口上已经有 sidecar（外部脚本/上一次未被回收）：先验 token 再决定复用。
         try:
             existing = await self.client.health()
         except SidecarError:
             existing = None
         if isinstance(existing, dict) and existing.get('ok'):
-            self._state = 'ready'
-            log.info(
-                '检测到已在运行的 sidecar，直接复用（不由本进程管理，退出时不会 terminate）：coreVersion=%s',
-                existing.get('coreVersion'),
-            )
-            return True
+            if token:
+                try:
+                    await self.client.clients()  # 需要鉴权的轻量读接口，验证 token 是否一致
+                except SidecarError as exc:
+                    if exc.http_status != 401:
+                        log.warning('复用 sidecar 的鉴权校验失败：%s', exc.code)
+                        self._state = 'failed'
+                        return False
+                    log.warning(
+                        '检测到端口 %s 上的 sidecar 与当前 token 不匹配，尝试替换',
+                        self.settings.sidecar_port,
+                    )
+                    if not _kill_stale_sidecar(self.settings.sidecar_port):
+                        self._state = 'failed'
+                        return False
+                    await asyncio.sleep(0.3)
+                else:
+                    self._state = 'ready'
+                    log.info(
+                        '检测到已在运行的 sidecar，直接复用（不由本进程管理，退出时不会 terminate）：coreVersion=%s',
+                        existing.get('coreVersion'),
+                    )
+                    return True
+            else:
+                self._state = 'ready'
+                log.info(
+                    '检测到已在运行的 sidecar，直接复用（不由本进程管理，退出时不会 terminate）：coreVersion=%s',
+                    existing.get('coreVersion'),
+                )
+                return True
 
         binary = Path(self.settings.sidecar_binary)
         if not binary.is_file():

@@ -356,3 +356,31 @@ describe('账号页 · 图标直连切号', () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('账号页 · 退出客户端登录', () => {
+  it('确认退出后 clients 回源，当前端勾消失', async () => {
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    const ide = within(card).getByTestId('client-mark-ide')
+    expect(ide).toHaveAttribute('data-active', 'true')
+
+    fireEvent.click(ide)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('退出 CodeBuddy IDE 登录？')
+    expect(within(screen.getByRole('dialog')).getByText('Ablaze')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('logout-confirm'))
+
+    await waitFor(() => {
+      expect(
+        mockRequests().some(
+          (request) => request.method === 'POST' && request.path === '/api/clients/logout',
+        ),
+      ).toBe(true)
+    })
+    expect(await screen.findByText('已退出 CodeBuddy IDE 登录')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(within(card).getByTestId('client-mark-ide')).not.toHaveAttribute('data-active'),
+    )
+  })
+})

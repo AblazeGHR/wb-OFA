@@ -260,25 +260,37 @@ describe('账号卡片 · 客户端图标', () => {
     expect(jetbrains).toHaveAttribute('title', expect.stringContaining('当前平台不支持'))
   })
 
-  it('点击非当前端直接触发切号回调，当前端不可点', () => {
+  it('当前端可点击并打开退出确认，非当前端仍走切号回调', () => {
     const onDirectSwitch = vi.fn()
     renderCard({ onDirectSwitch })
 
     const workbuddy = screen.getByTestId('client-mark-workbuddy')
-    expect(workbuddy).toBeDisabled()
+    expect(workbuddy).toBeEnabled()
+    expect(workbuddy).toHaveAttribute('title', '点击退出 WorkBuddy 桌面端 登录')
     fireEvent.click(workbuddy)
     expect(onDirectSwitch).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toHaveTextContent('退出 WorkBuddy 桌面端 登录？')
+  })
+
+  it('非当前端仍触发切号回调，不调用退出接口', () => {
+    const onDirectSwitch = vi.fn()
+    renderCard({ onDirectSwitch })
 
     fireEvent.click(screen.getByTestId('client-mark-ide'))
+
     expect(onDirectSwitch).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'acc_mock_cn_01' }),
       'ide',
     )
+    expect(
+      mockRequests().filter((request) => request.path === '/api/clients/logout'),
+    ).toHaveLength(0)
   })
 
   it('切号进行中全部图标禁用，只有目标端显示 spinner', () => {
     renderCard({ switchBusy: true, switchingTarget: 'cli' })
 
+    expect(screen.getByTestId('client-mark-workbuddy')).toBeDisabled()
     expect(screen.getByTestId('client-mark-cli')).toBeDisabled()
     expect(screen.getByTestId('client-mark-cli')).toHaveAttribute('data-busy', 'true')
     expect(screen.getByTestId('client-mark-ide')).toBeDisabled()
@@ -403,6 +415,72 @@ describe('账号卡片 · accountIds 判据', () => {
     )
     renderCard({ probes })
 
+    expect(screen.getByTestId('client-mark-ide')).toHaveAttribute('data-active', 'true')
+  })
+})
+
+function probesWithIdeActive(running = false) {
+  return probesFor().map((probe) =>
+    probe.target === 'ide'
+      ? {
+          ...probe,
+          accountId: null,
+          accountIds: ['acc_mock_cn_01'],
+          running,
+          runningKnown: true,
+        }
+      : { ...probe, accountId: null, accountIds: [] },
+  )
+}
+
+describe('账号卡片 · 退出客户端登录', () => {
+  it('弹窗展示账号与客户端，取消不发请求', async () => {
+    renderCard()
+
+    fireEvent.click(screen.getByTestId('client-mark-workbuddy'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('只清除该应用保存在本机的登录态，不删除 OFA 账号。应用运行中需先退出。')
+    expect(dialog).toHaveTextContent('Ablaze')
+    expect(dialog).toHaveTextContent('WorkBuddy 桌面端')
+
+    fireEvent.click(screen.getByTestId('logout-cancel'))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(
+      mockRequests().filter((request) => request.path === '/api/clients/logout'),
+    ).toHaveLength(0)
+  })
+
+  it('确认后 POST target + variant，成功 toast 并关闭弹窗', async () => {
+    const probes = probesWithIdeActive()
+    resetMock({ enabled: true, latencyMs: 0, pollIntervalMs: 20, clients: probes })
+    renderCard({ probes })
+
+    fireEvent.click(screen.getByTestId('client-mark-ide'))
+    fireEvent.click(await screen.findByTestId('logout-confirm'))
+
+    await waitFor(() => {
+      const posts = mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/clients/logout',
+      )
+      expect(posts).toHaveLength(1)
+      expect(posts[0].body).toEqual({ target: 'ide', variant: 'cn' })
+    })
+    expect(await screen.findByText('已退出 CodeBuddy IDE 登录')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('409 client_running 在弹窗内提示先退出应用', async () => {
+    const probes = probesWithIdeActive(true)
+    resetMock({ enabled: true, latencyMs: 0, pollIntervalMs: 20, clients: probes })
+    renderCard({ probes })
+
+    fireEvent.click(screen.getByTestId('client-mark-ide'))
+    fireEvent.click(await screen.findByTestId('logout-confirm'))
+
+    expect(await screen.findByTestId('logout-error')).toHaveTextContent(
+      '请先退出 CodeBuddy IDE 再试',
+    )
     expect(screen.getByTestId('client-mark-ide')).toHaveAttribute('data-active', 'true')
   })
 })

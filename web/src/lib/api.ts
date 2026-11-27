@@ -5,6 +5,8 @@ import type {
   ApiErrorBody,
   CheckinLogsResponse,
   CheckinStatusResponse,
+  ClientLogoutRequest,
+  ClientLogoutResponse,
   ClientsResponse,
   GatewayProtocol,
   GatewaySettings,
@@ -458,6 +460,18 @@ export const api = {
   /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */
   listClients(signal?: AbortSignal): Promise<ClientsResponse> {
     return request<ClientsResponse>('/api/clients', { signal })
+  },
+
+  /** POST /api/clients/logout —— 清除客户端登录态；运行中返回 409 client_running。 */
+  logoutClient(
+    payload: ClientLogoutRequest,
+    signal?: AbortSignal,
+  ): Promise<ClientLogoutResponse> {
+    return request<ClientLogoutResponse>('/api/clients/logout', {
+      method: 'POST',
+      body: payload,
+      signal,
+    })
   },
 
   /** POST /api/switch —— 202 + jobId（switch.run）；已有任务 409，sidecar 未起 503。 */

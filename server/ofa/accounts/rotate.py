@@ -8,7 +8,8 @@
 
 执行（`RotateService.run`）：
 1. 先用现有 credits 服务核对候选积分（默认 60s 缓存，不额外 force）；
-2. 探测 CLI 运行态：**有活跃会话就跳过**（不杀进程，写 `skipped` 日志）；
+2. 探测 CLI 运行态：默认有活跃会话就跳过（不杀进程）；`autoRotate.switchWhenRunning=true`
+   时照常换号，`restart=false`，只让新会话使用新账号，运行中的会话继续持旧 token；
 3. 解密凭据 → 构造 sidecar `/switch`（target=cli）→ 轮询任务；
 4. `restartRequired=true` 照常记 `done`，只在结果里标记；
 5. 每次运行写一条 `checkin_logs(kind='rotate')`（无候选时无账号可挂，见下方说明）。
@@ -180,8 +181,9 @@ class RotateService:
             self._log(account['id'], 'failed', f'CLI 状态探测失败：{exc.message}')
             raise RotateError(exc.code, exc.message, exc.details) from None
         cli = _find_client(clients_payload, CLI_TARGET)
-        if cli is not None and cli.get('running') is True:
-            message = 'CLI 有活跃会话，跳过本轮（不杀进程）'
+        live_session = bool(cli is not None and cli.get('running') is True)
+        if live_session and not cfg.switch_when_running:
+            message = 'CLI 有活跃会话，跳过本轮（可在设置里开启“运行中也换号”）'
             self._log(account['id'], 'skipped', message)
             return {
                 'status': 'skipped',
@@ -193,6 +195,8 @@ class RotateService:
                 'credits': credits_stats,
                 'durationMs': int((time.monotonic() - started) * 1000),
             }
+        if handle is not None and live_session:
+            handle.set_progress(min(handle.total, 60), 'CLI 运行中，按设置继续换号（不重启）')
 
         # 解密凭据（只在内存）→ sidecar /switch target=cli
         row = self.store.get_row(account['id'])
@@ -209,7 +213,7 @@ class RotateService:
             self._log(account['id'], 'failed', message)
             raise RotateError('dpapi_error', message) from None
         try:
-            body = build_switch_payload(row, secrets, target=CLI_TARGET, restart=True)
+            body = build_switch_payload(row, secrets, target=CLI_TARGET, restart=not live_session)
         except ValueError as exc:
             self._log(account['id'], 'failed', str(exc))
             raise RotateError('missing_token', str(exc)) from None
@@ -245,7 +249,9 @@ class RotateService:
         inner = job.get('result') if isinstance(job.get('result'), dict) else {}
         restart_required = bool(inner.get('restartRequired')) if isinstance(inner, dict) else False
         message = '已切换 CLI 默认账号'
-        if restart_required:
+        if live_session:
+            message += '（未重启，当前会话仍持旧 token）'
+        elif restart_required:
             message += '（CLI 需重启后生效）'
         self._log(account['id'], 'ok', message)
         if handle is not None:
@@ -266,6 +272,7 @@ class RotateService:
             'source': source,
             'sidecarJobId': sidecar_job_id,
             'restartRequired': restart_required,
+            'liveSessionActive': live_session,
             'sidecar': job,
             'credits': credits_stats,
             'durationMs': int((time.monotonic() - started) * 1000),

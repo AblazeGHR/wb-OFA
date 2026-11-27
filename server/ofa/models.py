@@ -188,6 +188,7 @@ class AutoRotateSettings(BaseModel):
     strategy: Literal['soonest', 'richest']
     intervalMinutes: int
     target: Literal['cli']
+    switchWhenRunning: bool = False
 
 
 class AppSettings(BaseModel):

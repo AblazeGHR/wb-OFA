@@ -142,6 +142,7 @@ async def test_settings_auto_rotate_defaults(client) -> None:
         'strategy': 'soonest',
         'intervalMinutes': 30,
         'target': 'cli',
+        'switchWhenRunning': False,
     }
 
 

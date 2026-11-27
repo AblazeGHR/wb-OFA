@@ -30,6 +30,7 @@ describe('自动轮换 · 设置', () => {
     expect(await screen.findByTestId('rotate-enabled')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByTestId('rotate-strategy')).toHaveValue('soonest')
     expect(screen.getByTestId('rotate-interval')).toHaveValue('30')
+    expect(screen.getByTestId('rotate-switch-when-running')).toHaveAttribute('aria-checked', 'false')
     expect(await screen.findByTestId('rotate-status')).toHaveTextContent('从未运行')
   })
 
@@ -50,6 +51,22 @@ describe('自动轮换 · 设置', () => {
       expect(puts[0].body).toEqual({
         autoRotate: { enabled: true, strategy: 'richest', intervalMinutes: 60 },
       })
+    })
+  })
+
+  it('开启“运行中也换号”只提交该字段', async () => {
+    renderSection()
+    await screen.findByTestId('rotate-switch-when-running')
+
+    fireEvent.click(screen.getByTestId('rotate-switch-when-running'))
+    fireEvent.click(screen.getByTestId('rotate-save'))
+
+    await waitFor(() => {
+      const puts = mockRequests().filter(
+        (request) => request.method === 'PUT' && request.path === '/api/settings',
+      )
+      expect(puts).toHaveLength(1)
+      expect(puts[0].body).toEqual({ autoRotate: { switchWhenRunning: true } })
     })
   })
 

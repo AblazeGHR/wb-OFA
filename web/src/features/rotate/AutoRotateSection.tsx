@@ -35,6 +35,7 @@ export function AutoRotateSection() {
   const [enabled, setEnabled] = useState(false)
   const [strategy, setStrategy] = useState<RotateStrategy>('soonest')
   const [interval, setIntervalValue] = useState('30')
+  const [switchWhenRunning, setSwitchWhenRunning] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
@@ -43,6 +44,7 @@ export function AutoRotateSection() {
     setEnabled(current.enabled)
     setStrategy(current.strategy)
     setIntervalValue(String(current.intervalMinutes))
+    setSwitchWhenRunning(current.switchWhenRunning ?? false)
   }, [current, dirty])
 
   const markDirty = () => {
@@ -62,6 +64,7 @@ export function AutoRotateSection() {
   const changed = current
     ? enabled !== current.enabled ||
       strategy !== current.strategy ||
+      switchWhenRunning !== (current.switchWhenRunning ?? false) ||
       (parsedInterval.ok && parsedInterval.value !== current.intervalMinutes) ||
       !parsedInterval.ok
     : false
@@ -74,7 +77,10 @@ export function AutoRotateSection() {
     const patch: Partial<AutoRotateSettings> = {}
     if (enabled !== current.enabled) patch.enabled = enabled
     if (strategy !== current.strategy) patch.strategy = strategy
-    if (parsedInterval.value !== current.intervalMinutes) patch.intervalMinutes = parsedInterval.value
+    if (switchWhenRunning !== (current.switchWhenRunning ?? false)) {
+      patch.switchWhenRunning = switchWhenRunning
+    }
+    if (parsedInterval.ok && parsedInterval.value !== current.intervalMinutes) patch.intervalMinutes = parsedInterval.value
     if (Object.keys(patch).length === 0) {
       toast.push('自动轮换没有改动', 'info')
       return
@@ -122,7 +128,7 @@ export function AutoRotateSection() {
             {dirty ? <Badge tone="warning">未保存</Badge> : null}
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            只作用于 CodeBuddy CLI：积分核对 → CLI 会话检测（运行中则跳过）→ 切号。
+            只作用于 CodeBuddy CLI：积分核对 → CLI 会话检测 → 切号；运行中也换号时不杀进程。
           </p>
         </div>
         <Button
@@ -190,6 +196,24 @@ export function AutoRotateSection() {
                 <option value="richest">richest（积分最多优先）</option>
               </select>
             </label>
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-800">
+              <div className="min-w-0">
+                <div className="text-sm text-slate-700 dark:text-slate-200">CLI 运行中也换号</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  开启后不跳过、不重启；当前会话仍持旧 token，新开会话生效
+                </div>
+              </div>
+              <Switch
+                checked={switchWhenRunning}
+                onChange={(next) => {
+                  setSwitchWhenRunning(next)
+                  markDirty()
+                }}
+                label="CLI 运行中也换号"
+                testId="rotate-switch-when-running"
+              />
+            </div>
 
             <label className="block text-xs text-slate-500 dark:text-slate-400">
               间隔（分钟，5-1440）

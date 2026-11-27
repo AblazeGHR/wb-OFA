@@ -134,6 +134,36 @@ async def test_skips_when_cli_session_is_active(runtime, seed_account, monkeypat
     assert (logs[0]['kind'], logs[0]['status']) == ('rotate', 'skipped')
 
 
+async def test_switches_while_running_when_setting_enabled(runtime, seed_account, monkeypatch) -> None:
+    """开启 switchWhenRunning 后，CLI 运行中也写新账号，但请求不重启。"""
+    account = seed_account(uid='u-11111111')
+    runtime.store.save_credits(account['id'], remaining=100, capacity=1000, soonest_expire_at=iso_after(86400))
+    runtime.settings_store.update({'autoRotate': {'switchWhenRunning': True}})
+    fake_credits(monkeypatch, runtime)
+
+    live_job = json.loads(json.dumps(SWITCH_JOB))
+    live_job['result']['restartRequired'] = True
+
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients').mock(
+            return_value=httpx.Response(200, json=clients_payload(running=True))
+        )
+        route = mock.post(f'{SIDECAR}/switch').mock(
+            return_value=httpx.Response(202, json={'jobId': 'sjob_rotate'})
+        )
+        mock.get(f'{SIDECAR}/jobs/sjob_rotate').mock(return_value=httpx.Response(200, json=live_job))
+        result = await runtime.rotate.run()
+
+    body = json.loads(route.calls.last.request.content)
+    assert body['options']['restart'] is False
+    assert result['status'] == 'done'
+    assert result['liveSessionActive'] is True
+    assert '未重启' in result['message']
+    logs = runtime.store.list_checkin_logs(account['id'])
+    assert (logs[0]['kind'], logs[0]['status']) == ('rotate', 'ok')
+
+
 async def test_sidecar_failure_raises_with_log(runtime, seed_account, monkeypatch) -> None:
     account = seed_account(uid='u-11111111')
     runtime.store.save_credits(account['id'], remaining=100, capacity=1000, soonest_expire_at=iso_after(86400))

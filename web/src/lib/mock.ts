@@ -172,7 +172,7 @@ export const DEFAULT_SETTINGS: Settings = {
     active: { enabled: false, times: ['10:00'] },
   },
   credits: { cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 },
-  autoRotate: { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli' },
+  autoRotate: { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli', switchWhenRunning: false },
 }
 
 /** 五端默认探测结果：CLI 仅国内版可用，jetbrains/vscode 标记为支持但未安装。 */
@@ -1046,12 +1046,12 @@ function handlePutSettings(body: unknown): MockResult {
     }
     const raw = patch.autoRotate as Record<string, unknown>
     for (const key of Object.keys(raw)) {
-      if (!['enabled', 'strategy', 'intervalMinutes', 'target'].includes(key)) {
+      if (!['enabled', 'strategy', 'intervalMinutes', 'target', 'switchWhenRunning'].includes(key)) {
         return { status: 422, body: errorBody('invalid_request', `autoRotate 含未知字段：${key}`, { field: `autoRotate.${key}` }) }
       }
     }
     const rotate = {
-      ...(next.autoRotate ?? { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli' }),
+      ...(next.autoRotate ?? { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli', switchWhenRunning: false }),
     }
     if (raw.enabled !== undefined) {
       if (typeof raw.enabled !== 'boolean') {
@@ -1065,6 +1065,13 @@ function handlePutSettings(body: unknown): MockResult {
       }
       rotate.strategy = raw.strategy
     }
+    if (raw.switchWhenRunning !== undefined) {
+      if (typeof raw.switchWhenRunning !== 'boolean') {
+        return { status: 422, body: errorBody('invalid_request', 'autoRotate.switchWhenRunning 必须是布尔值', { field: 'autoRotate.switchWhenRunning' }) }
+      }
+      rotate.switchWhenRunning = raw.switchWhenRunning
+    }
+
     if (raw.intervalMinutes !== undefined) {
       const value = raw.intervalMinutes
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 5 || value > 1440) {

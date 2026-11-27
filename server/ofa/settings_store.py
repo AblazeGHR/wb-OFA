@@ -35,7 +35,13 @@ DEFAULTS: dict[str, Any] = {
     },
     'credits': {'cacheTtlSec': 60, 'staleSec': 300, 'autoRefreshMinutes': 0},
     # 自动轮换：按积分策略把 CodeBuddy CLI 的默认账号切到最优账号
-    'autoRotate': {'enabled': False, 'strategy': 'soonest', 'intervalMinutes': 30, 'target': 'cli'},
+    'autoRotate': {
+        'enabled': False,
+        'strategy': 'soonest',
+        'intervalMinutes': 30,
+        'target': 'cli',
+        'switchWhenRunning': False,
+    },
 }
 
 _TIME_RE = re.compile(r'^(\d{1,2}):(\d{1,2})$')
@@ -106,7 +112,7 @@ def _normalize_auto_rotate(raw: Any) -> dict[str, Any]:
     field = 'autoRotate'
     if not isinstance(raw, Mapping):
         raise SettingsValidationError(f'{field} 必须是对象', {'field': field})
-    unknown = set(raw) - {'enabled', 'strategy', 'intervalMinutes', 'target'}
+    unknown = set(raw) - {'enabled', 'strategy', 'intervalMinutes', 'target', 'switchWhenRunning'}
     if unknown:
         raise SettingsValidationError(
             f'{field} 含未知字段：{", ".join(sorted(unknown))}', {'field': field}
@@ -135,6 +141,13 @@ def _normalize_auto_rotate(raw: Any) -> dict[str, Any]:
                 {'field': f'{field}.target'},
             )
         patch['target'] = target
+    if 'switchWhenRunning' in raw:
+        if not isinstance(raw['switchWhenRunning'], bool):
+            raise SettingsValidationError(
+                f'{field}.switchWhenRunning 必须是布尔值',
+                {'field': f'{field}.switchWhenRunning'},
+            )
+        patch['switchWhenRunning'] = raw['switchWhenRunning']
     return patch
 
 
@@ -207,6 +220,7 @@ class AutoRotateConfig:
     strategy: str
     interval_minutes: int
     target: str
+    switch_when_running: bool = False
 
     def interval_seconds(self) -> float:
         return float(self.interval_minutes) * 60.0
@@ -290,6 +304,7 @@ class SettingsStore:
             strategy=str(section['strategy']),
             interval_minutes=int(section['intervalMinutes']),
             target=str(section['target']),
+            switch_when_running=bool(section.get('switchWhenRunning', False)),
         )
 
     # ── 写 ───────────────────────────────────────────────

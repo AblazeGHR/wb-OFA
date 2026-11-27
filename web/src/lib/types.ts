@@ -182,6 +182,8 @@ export interface AutoRotateSettings {
   /** 5..1440 分钟。 */
   intervalMinutes: number
   target?: 'cli'
+  /** CLI 运行中也换号：不跳过、不杀进程，新会话生效。 */
+  switchWhenRunning?: boolean
 }
 
 /** GET /api/settings —— 顶层对象，不再包一层 settings。 */

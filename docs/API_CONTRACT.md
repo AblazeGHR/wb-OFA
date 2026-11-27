@@ -202,11 +202,11 @@ Base URL：`http://127.0.0.1:7870`
     "active":    {"enabled": false, "times": ["10:00"]}
   },
   "credits": {"cacheTtlSec": 60, "staleSec": 300, "autoRefreshMinutes": 0},
-  "autoRotate": {"enabled": false, "strategy": "soonest", "intervalMinutes": 30, "target": "cli"}
+  "autoRotate": {"enabled": false, "strategy": "soonest", "intervalMinutes": 30, "target": "cli", "switchWhenRunning": false}
 }
 ```
 
-`times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。`autoRotate.strategy` 仅 `soonest|richest`，间隔 5..1440 分钟，`target` 当前仅 `cli`。
+`times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。`autoRotate.strategy` 仅 `soonest|richest`，间隔 5..1440 分钟，`target` 当前仅 `cli`。`switchWhenRunning=false`（默认）时 CLI 有活跃会话就跳过本轮；设为 `true` 时照常写新账号但不杀进程、不重启，当前会话继续持旧 token，新开会话生效。
 
 `credits.autoRefreshMinutes` 为自动刷新全部 active 账号积分的间隔（整数分钟，0..1440）：
 `0` 表示关闭（默认）。开启后调度器每隔 N 分钟提交一次 `credits.refresh` 任务

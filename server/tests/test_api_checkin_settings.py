@@ -229,3 +229,17 @@ async def test_settings_auto_refresh_hot_update_resets_scheduler(client, runtime
     assert state['enabled'] is True
     assert state['intervalMinutes'] == 15
     assert state['nextRunAt'] is not None
+
+
+async def test_settings_auto_rotate_switch_when_running(client, runtime) -> None:
+    response = await client.put('/api/settings', json={'autoRotate': {'switchWhenRunning': True}})
+    assert response.status_code == 200
+    assert response.json()['autoRotate']['switchWhenRunning'] is True
+    assert runtime.settings_store.auto_rotate().switch_when_running is True
+    assert (await client.get('/api/settings')).json()['autoRotate']['switchWhenRunning'] is True
+
+
+async def test_settings_auto_rotate_switch_when_running_rejects_non_bool(client) -> None:
+    response = await client.put('/api/settings', json={'autoRotate': {'switchWhenRunning': 'true'}})
+    assert response.status_code == 422
+    assert response.json()['error']['code'] == 'invalid_request'

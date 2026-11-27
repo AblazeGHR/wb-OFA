@@ -21,13 +21,15 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 | POST | `/sessions/copy` | `202 {"jobId"}`（`type=session.copy`）；与切号共用一把闸门 |
 | GET | `/sessions/{client}/{id}` | 会话详情（标题 / 首条用户消息摘要 / 消息数） |
 | POST | `/sessions/sync` | 关联同步原语（同步返回判定结果；与切号共用闸门） |
+| POST | `/logout` | 退出某一客户端的本机登录态（只清凭据，不删 OFA 账号） |
 
 **可选鉴权**：设置 `OFA_SIDECAR_TOKEN` 后，除 `GET /health` 外所有端点要求
 `X-OFA-Sidecar-Token: <token>`（恒时比较）；未设置时保持本地开发行为，启动日志打 warning。
 错误码 `unauthorized`（401）。
 
 错误统一为 `{"error":{"code","message","details"}}`（错误码见契约 §7；本服务额外使用
-`client_running`、`client_not_installed`、`client_state_error`、`process_error`、`io_error`）。
+`client_running`、`client_not_installed`、`client_state_error`、`process_error`、`io_error`、
+`logout_failed`）。
 
 `POST /switch` 请求体（token 由主服务解密后传入，只在 sidecar 内存里存在）：
 
@@ -67,6 +69,37 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
   "detail": { /* 分档位 / 分产品的明细 */ }
 }
 ```
+
+### 1.0 退出登录（`POST /logout`）
+
+只清**本机客户端**的登录态（不删 OFA 账号、不碰其它账号的凭据），需要与 `/clients` 相同的
+sidecar token 鉴权：
+
+```jsonc
+// 请求
+{"target": "workbuddy|ide|cli|vscode|jetbrains", "variant": "cn|ai"}   // variant：workbuddy/ide 必填
+// 200
+{"ok": true, "target": "workbuddy", "variant": "cn", "cleared": true, "message": "已退出 WorkBuddy 登录"}
+```
+
+| target | 清理动作 | 运行中 |
+|---|---|---|
+| `workbuddy` | 删除对应档位的登录文件（`auth_file::auth_file_path`）；另一档不动 | 该档位进程在跑 → `409 client_running` |
+| `ide` | 从对应档位的 `state.vscdb` 删除 `secret://{extensionId, key}` 行；其它行/另一档 secret 保留 | 对应 IDE 在跑 → 409 |
+| `cli` | 删除 `~/.codebuddy/settings.json` 的 `env.CODEBUDDY_AUTH_TOKEN`，其它键（含 region/baseUrl）保留；临时文件 + rename | 不拦（只影响下次启动） |
+| `vscode` | 删除 `%APPDATA%\Code\User\globalStorage\state.vscdb` 里的插件 secret 行 | VS Code 在跑 → 409 |
+| `jetbrains` | 逐个子目录删除 `options/secret-storage.xml` 里的会话 key，其它 `<Entry>` 保留；先算好全部改写内容再逐个原子写，任一失败回滚已写的 | 任一目标 IDE 在跑 → 409 |
+
+语义：
+
+- **幂等**：本来就没登录（文件/DB/行/key 不存在）也返回 `cleared: true`，只是 message 变成
+  「…本就未登录」；
+- **不读 token 明文**：SQLite 只按 key `DELETE`，XML 只按 key 过滤；CLI 需要读整个 settings
+  才能保留其它键，但绝不打印；错误体与日志都不含 token / uid（路径由统一脱敏替换成 `<path>`）；
+- 参数错误 `400 invalid_request`（未知 target、`target=all`、缺/非法 variant）；
+  IO / SQLite / 文件被占用 `500 logout_failed`；客户端运行中 `409 client_running`
+  （message 含「请先退出应用」）。
+- 与切号/会话任务**不共用闸门**：调用方应在没有进行中任务时调用（见 §7 缺口）。
 
 ### 1.1 当前账号指纹（`accounts`）
 
@@ -351,6 +384,11 @@ CARGO_HOME=E:/rust/cargo cargo test
 
 - `src/**` 单元测试：目标解析、账号体映射、uid 掩码、脱敏、任务序列化、闸门互斥、
   命令行参数、JetBrains XML 转义/序列化、版本探测、`all` 扇出顺序。
+- `tests/logout.rs`：五端的登出与幂等（WorkBuddy 只删指定档位、IDE/VS Code 只删 secret 行且
+  另一档 secret 与其它行保留、CLI 只删 `CODEBUDDY_AUTH_TOKEN` 且保留其它 env/顶层键、
+  JetBrains 一次清所有装了插件的 IDE 且保留其它 Entry）、运行中 409（文件/行不变）、
+  缺 variant / 未知 target / `all` / 非法 variant 400、坏 JSON 500 且文件不变、
+  SQLite 空库无 `ItemTable` 视为未登录、响应不含 token/uid、HTTP 鉴权与 409/500 映射。
 - `tests/accounts.rs`：`/clients` 的账号指纹：未启用鉴权时 `accounts` 为空且不读本地 uid、
   启用鉴权后正确返回 `variant`/`uidHash`、响应不含明文 uid、`accountId` 仍为 `null`、
   鉴权失败时**不触发探测**、`/health` 免鉴权且不含账号数据。
@@ -409,6 +447,11 @@ CARGO_HOME=E:/rust/cargo cargo test
    `jetbrains` 没有便宜的本地 uid 来源，恒为空。
 8. **`accounts` 只在启用 `OFA_SIDECAR_TOKEN` 后返回**：不带鉴权的 sidecar（默认本地开发）
    会返回空数组，即使本机确实登录着账号。
+9. **`/logout` 不与切号 / 会话任务共用闸门**：它只清理登录态、不排队，调用方需保证没有
+   进行中的切号/复制/同步任务，否则可能相互覆盖。
+10. **`/logout` 的边界**：WorkBuddy 只删登录文件（不写官方 `.logged-out` 标记）；CLI 只删
+   token（保留 region/baseUrl，跨档位切换仍需另行处理）；JetBrains 只删会话 key（插件安装与
+   其它 secret 不动）；不解密、不校验、不删除 OFA 账号侧的凭据。
 
 ## 8. 目录
 
@@ -425,6 +468,7 @@ sidecar/
 │   ├── logging.rs   # 强制脱敏日志
 │   ├── probe.rs     # 五端探测（runningKnown / supported / version / accounts 指纹）
 │   ├── security.rs  # 可选鉴权 / id 与 roots 校验 / 路径包含 / 错误体脱敏
+│   ├── logout.rs    # 退出某一客户端的本机登录态（五端 + 幂等/运行中拒绝）
 │   ├── sessions/    # 枚举 / 详情 / 复制 / 同步（workbuddy.rs + history.rs + sync.rs）
 │   ├── win.rs       # Windows 进程与窗口最小系统调用面（非 Windows 空实现）
 │   └── switch/
@@ -443,6 +487,7 @@ sidecar/
 │   ├── switch_clients.rs
 │   ├── sessions.rs
 │   ├── sync.rs
+│   ├── logout.rs
 │   ├── accounts.rs
 │   └── security.rs
 ├── run.ps1 / run.sh

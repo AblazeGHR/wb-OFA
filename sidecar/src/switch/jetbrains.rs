@@ -24,7 +24,7 @@ use crate::switch::client::{ClientControl, JetbrainsControl, PrepareError};
 use crate::switch::RunError;
 
 /// 插件写入 `SecretStorage` 的会话 key（与 VS Code 扩展同 key）。
-const SECRET_KEY: &str = "Tencent-Cloud.coding-copilot.new.accessToken";
+pub(crate) const SECRET_KEY: &str = "Tencent-Cloud.coding-copilot.new.accessToken";
 /// 插件配置目录名前缀（marketplace zip 顶层目录）。
 const PLUGIN_DIR_PREFIX: &str = "coding-copilot";
 /// secret 存储文件相对配置目录的路径。
@@ -124,7 +124,7 @@ fn plugin_dir(config_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn secret_path_for(config_dir: &Path) -> PathBuf {
+pub(crate) fn secret_path_for(config_dir: &Path) -> PathBuf {
     config_dir.join(SECRET_RELATIVE)
 }
 

@@ -2,7 +2,7 @@
 
 只暴露三组键（契约外的运营配置）：
 - `scheduler.checkin|keepalive|active`：`enabled` + `times`（本地时间 `HH:MM`）
-- `credits.cacheTtlSec` / `credits.staleSec`
+- `credits.cacheTtlSec` / `credits.staleSec` / `credits.autoRefreshMinutes`
 - `autoRotate`：自动轮换（`enabled` / `strategy` / `intervalMinutes` / `target`）
 
 校验失败一律 `SettingsValidationError`（API 层转 422 `invalid_request`）。
@@ -33,7 +33,7 @@ DEFAULTS: dict[str, Any] = {
         'keepalive': {'enabled': True, 'times': ['22:00']},
         'active': {'enabled': False, 'times': ['10:00']},
     },
-    'credits': {'cacheTtlSec': 60, 'staleSec': 300},
+    'credits': {'cacheTtlSec': 60, 'staleSec': 300, 'autoRefreshMinutes': 0},
     # 自动轮换：按积分策略把 CodeBuddy CLI 的默认账号切到最优账号
     'autoRotate': {'enabled': False, 'strategy': 'soonest', 'intervalMinutes': 30, 'target': 'cli'},
 }
@@ -165,7 +165,7 @@ def normalize_patch(patch: Any) -> dict[str, Any]:
         credits = patch['credits']
         if not isinstance(credits, Mapping):
             raise SettingsValidationError('credits 必须是对象', {'field': 'credits'})
-        unknown = set(credits) - {'cacheTtlSec', 'staleSec'}
+        unknown = set(credits) - {'cacheTtlSec', 'staleSec', 'autoRefreshMinutes'}
         if unknown:
             raise SettingsValidationError(
                 f'credits 含未知字段：{", ".join(sorted(unknown))}', {'field': 'credits'}
@@ -175,6 +175,10 @@ def normalize_patch(patch: Any) -> dict[str, Any]:
             section['cacheTtlSec'] = _normalize_int(credits['cacheTtlSec'], 'credits.cacheTtlSec', 0, 3600)
         if 'staleSec' in credits:
             section['staleSec'] = _normalize_int(credits['staleSec'], 'credits.staleSec', 60, 86400)
+        if 'autoRefreshMinutes' in credits:
+            section['autoRefreshMinutes'] = _normalize_int(
+                credits['autoRefreshMinutes'], 'credits.autoRefreshMinutes', 0, 1440
+            )
         result['credits'] = section
     if 'autoRotate' in patch:
         result['autoRotate'] = _normalize_auto_rotate(patch['autoRotate'])
@@ -274,6 +278,10 @@ class SettingsStore:
 
     def credits_stale_sec(self) -> int:
         return int(self._snapshot['credits']['staleSec'])
+
+    def credits_auto_refresh_minutes(self) -> int:
+        """自动刷新积分的间隔（分钟）；0 = 关闭。"""
+        return int(self._snapshot['credits']['autoRefreshMinutes'])
 
     def auto_rotate(self) -> AutoRotateConfig:
         section = self._snapshot['autoRotate']

@@ -20,6 +20,7 @@ from .accounts.rotate import RotateService
 from .accounts.store import AccountStore
 from .jobs import JobHandle, JobService
 from .locks import AccountLocks
+from .tencent.credits import CreditsService
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class TaskService:
         refresher: TokenRefresher,
         locks: AccountLocks | None = None,
         rotate: RotateService | None = None,
+        credits: CreditsService | None = None,
     ) -> None:
         self.jobs = jobs
         self.store = store
@@ -53,6 +55,7 @@ class TaskService:
         self.refresher = refresher
         self.locks = locks or AccountLocks()
         self.rotate = rotate
+        self.credits = credits
         # 运营任务串行锁：签到 / 保活 / 轮换互斥，避免手动触发与调度同时改客户端/凭据
         self._serial = asyncio.Lock()
 
@@ -111,6 +114,27 @@ class TaskService:
     def submit_rotate(self, source: str = 'manual') -> tuple[str | None, bool]:
         return self.submit(TASK_ROTATE, None, source=source)
 
+    def submit_credits_refresh(self, source: str = 'manual') -> tuple[str | None, bool]:
+        """提交「刷新全部 active 账号积分」任务（手动全量刷新同一 dedupe key）。
+
+        没有 active 账号时返回 `(None, False)`，避免每个周期都产生空 job。
+        与手动 `POST /api/accounts/credits/refresh` 共用 `credits.refresh:all`：
+        手动任务在跑时这里拿到的 `created=False`，调度器据此跳过本轮、不排队。
+        """
+        if self.credits is None:  # pragma: no cover - 装配错误
+            raise ValueError('积分服务未装配')
+        accounts = [item['id'] for item in self.store.list_public() if item['status'] == 'active']
+        if not accounts:
+            return None, False
+        return self.jobs.submit(
+            'credits.refresh',
+            self._make_credits_refresh_runner(accounts),
+            dedupe_key='credits.refresh:all',
+            total=len(accounts),
+            accounts=accounts,
+            message='排队中',
+        )
+
     # ── 运行体 ───────────────────────────────────────────
     def _make_runner(
         self,
@@ -150,6 +174,37 @@ class TaskService:
         async def runner(handle: JobHandle) -> dict[str, Any]:
             async with self._serial:
                 return await self.checkin.run_all(tasks=tasks, handle=handle, source=source)
+
+        return runner
+
+    def _make_credits_refresh_runner(self, accounts: list[str]):
+        async def runner(handle: JobHandle) -> dict[str, Any]:
+            results: list[dict[str, Any]] = []
+            total = len(accounts)
+            handle.set_total(total)
+            for index, account_id in enumerate(accounts, start=1):
+                handle.enter_account(account_id)
+                try:
+                    result = await self.credits.refresh(  # type: ignore[union-attr]
+                        account_id, force=True, reason='auto'
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单个账号失败继续其余
+                    result = {
+                        'accountId': account_id,
+                        'ok': False,
+                        'error': {'code': 'internal_error', 'message': type(exc).__name__},
+                    }
+                finally:
+                    handle.exit_account(account_id)
+                results.append(result)
+                handle.set_progress(index, f'{index}/{total}')
+            ok = sum(1 for item in results if item.get('ok'))
+            return {
+                'accounts': results,
+                'ok': ok,
+                'failed': total - ok,
+                'total': total,
+            }
 
         return runner
 

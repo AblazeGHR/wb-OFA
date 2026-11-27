@@ -32,6 +32,7 @@ import {
 import { ClientIconGroup, probeHasAccount } from './ClientMarks'
 import { CLIENT_LABEL } from '../clients/presentation'
 import { clientsQueryKey } from '../clients/queries'
+import { accountsQueryKey } from './queries'
 import { CreditPackageRow, CreditPackagesDialog } from './CreditPackages'
 import { RateLimitChip } from './RateLimitChip'
 import { sortedCreditPackages, statusTone } from './presentation'
@@ -125,7 +126,8 @@ export function AccountCard({
       api.logoutClient({ target, variant: account.variant }),
     onSuccess: (_response, target) => {
       toast.push(`已退出 ${CLIENT_LABEL[target]} 登录`, 'success')
-      void queryClient.invalidateQueries({ queryKey: clientsQueryKey })
+      void queryClient.invalidateQueries({ queryKey: clientsQueryKey, refetchType: 'all' })
+      void queryClient.invalidateQueries({ queryKey: accountsQueryKey, refetchType: 'all' })
       setLogoutTarget(null)
       setLogoutError(null)
     },

@@ -211,6 +211,20 @@ describe('账号页 · 签到', () => {
     )
   })
 
+  it('全部国内账号已签到后「全部签到」按钮变灰', async () => {
+    const accounts = mockAccounts().map((account) =>
+      account.variant === 'cn'
+        ? { ...account, checkedInToday: true, lastCheckinAt: new Date().toISOString() }
+        : account,
+    )
+    resetMock({ enabled: true, latencyMs: 0, accounts })
+    renderAccountsPage()
+
+    const button = await screen.findByTestId('checkin-all')
+    await waitFor(() => expect(button).toBeDisabled())
+    expect(button).toHaveAttribute('data-all-checked-in', 'true')
+  })
+
   it('全部签到完成后账号回源，并写入任务日志', async () => {
     const target = mockAccounts().find((account) => account.id === 'acc_mock_cn_02')
     if (!target) throw new Error('缺少样例账号')

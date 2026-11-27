@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { isTerminalJobStatus } from '../../lib/format'
 import type { Job, SwitchRequest } from '../../lib/types'
+import { accountsQueryKey } from '../accounts/queries'
 import { clientsQueryKey } from '../clients/queries'
 import { describeSwitchError } from './errors'
 import { useJobPolling } from '../jobs/useJobPolling'
@@ -42,7 +43,9 @@ export function useSwitchJob(): SwitchController {
     if (!jobIdValue || !jobStatus || !isTerminalJobStatus(jobStatus)) return
     if (settledRef.current === jobIdValue) return
     settledRef.current = jobIdValue
-    void queryClient.invalidateQueries({ queryKey: clientsQueryKey })
+    // 切号完成后立即回源一次：客户端探测 + 账号列表（图标/当前端/积分时间一起更新）
+    void queryClient.invalidateQueries({ queryKey: clientsQueryKey, refetchType: 'all' })
+    void queryClient.invalidateQueries({ queryKey: accountsQueryKey, refetchType: 'all' })
   }, [jobIdValue, jobStatus, queryClient])
 
   const start = useCallback(

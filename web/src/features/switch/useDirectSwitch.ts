@@ -61,8 +61,8 @@ export function useDirectSwitch() {
     settledRef.current = job.id
 
     if (job.status === 'done') {
-      void queryClient.invalidateQueries({ queryKey: clientsQueryKey })
-      void queryClient.invalidateQueries({ queryKey: accountsQueryKey })
+      void queryClient.invalidateQueries({ queryKey: clientsQueryKey, refetchType: 'all' })
+      void queryClient.invalidateQueries({ queryKey: accountsQueryKey, refetchType: 'all' })
       const restart = restartRequired(job)
       toast.push(
         restart

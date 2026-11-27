@@ -85,6 +85,11 @@ export default function AccountsPage() {
     if (changed) void queryClient.invalidateQueries({ queryKey: accountsQueryKey })
   }, [checkinStatusQuery.data, accounts, queryClient])
 
+  const checkinEligible = viewAccounts.filter((account) => account.variant === 'cn')
+  const noCheckinTargets = checkinEligible.length === 0
+  const allCheckedIn =
+    !noCheckinTargets && checkinEligible.every((account) => account.checkedInToday)
+
   const probes = clientsQuery.data?.clients ?? []
   const rateLimits = useMemo(
     () => rateLimitsByAccount(rateLimitsQuery.data),
@@ -187,9 +192,17 @@ export default function AccountsPage() {
           <Button
             variant="secondary"
             loading={checkinAll.isRunning}
-            disabled={accounts.length === 0}
+            disabled={accounts.length === 0 || noCheckinTargets || allCheckedIn}
             onClick={() => checkinAll.start()}
+            title={
+              allCheckedIn
+                ? '今日全部账号已签到'
+                : noCheckinTargets
+                  ? '没有需要签到的国内版账号'
+                  : '签到全部国内版账号'
+            }
             data-testid="checkin-all"
+            data-all-checked-in={allCheckedIn ? 'true' : 'false'}
           >
             <IconCheck />
             全部签到

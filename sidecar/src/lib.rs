@@ -8,6 +8,7 @@
 //! - [`api`]：axum 路由与请求校验（契约见 `docs/API_CONTRACT.md` §6）
 //! - [`jobs`]：任务存储、切换互斥（同一时刻只允许一个 switch job）
 //! - [`switch`]：按 target 分派到 `workbuddy` / `cli`，其余返回 `not_supported`
+//! - [`logout`]：退出某一客户端的本机登录态（只清凭据，不删账号）
 //! - [`security`]：可选鉴权 / 输入校验 / 路径逃逸防护 / 错误体脱敏
 //! - [`sessions`]：会话枚举 / 详情 / 复制 / 同步（WorkBuddy + IDE + VS Code）
 //! - [`probe`]：五端客户端探测
@@ -19,6 +20,7 @@ pub mod api;
 pub mod error;
 pub mod jobs;
 pub mod logging;
+pub mod logout;
 pub mod model;
 pub mod probe;
 pub mod security;

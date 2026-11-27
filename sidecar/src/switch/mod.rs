@@ -70,6 +70,11 @@ impl RunError {
         Self::new(code::CLIENT_RUNNING, message)
     }
 
+    /// 退出客户端登录态失败（IO / SQLite / 文件被占用）。
+    pub fn logout_failed(message: impl Into<String>) -> Self {
+        Self::new(code::LOGOUT_FAILED, message)
+    }
+
     pub fn process_error(message: impl Into<String>) -> Self {
         Self::new(code::PROCESS_ERROR, message)
     }

@@ -7,6 +7,7 @@
 //! - `GET /jobs/{id}`
 //! - `GET /sessions`、`POST /sessions/copy`、`GET /sessions/{client}/{id}`（会话第一片）
 //! - `POST /sessions/sync`（关联同步原语，同步返回判定结果）
+//! - `POST /logout`（退出某一客户端的本机登录态；与 `/clients` 同一套鉴权）
 
 use std::sync::Arc;
 
@@ -21,6 +22,7 @@ use serde_json::{json, Value};
 use crate::error::{code, ApiError};
 use crate::jobs::{Job, JobRuntime};
 use crate::logging;
+use crate::logout::{LogoutRequest, LogoutRunner, RealLogoutRunner};
 use crate::model::{SwitchInput, SwitchRequest};
 use crate::probe::{ClientsProbe, DefaultProbe};
 use crate::security::{self, SecurityConfig};
@@ -36,6 +38,8 @@ pub struct AppState {
     pub probe: Arc<dyn ClientsProbe>,
     /// 可选鉴权 + roots 策略（生产从环境变量读；测试可直接构造）。
     pub security: Arc<SecurityConfig>,
+    /// 退出登录执行器（测试注入假实现验证状态码映射）。
+    pub logout: Arc<dyn LogoutRunner>,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
             runtime: Arc::new(JobRuntime::new(Arc::new(CoreRunner::new()))),
             probe: Arc::new(DefaultProbe),
             security: security::production_config(),
+            logout: Arc::new(RealLogoutRunner),
         }
     }
 
@@ -57,6 +62,7 @@ impl AppState {
             runtime: Arc::new(JobRuntime::new(runner)),
             probe,
             security: Arc::new(SecurityConfig::permissive()),
+            logout: Arc::new(RealLogoutRunner),
         }
     }
 
@@ -70,12 +76,19 @@ impl AppState {
             runtime: Arc::new(JobRuntime::with_runners(runner, copy_runner)),
             probe,
             security: Arc::new(SecurityConfig::permissive()),
+            logout: Arc::new(RealLogoutRunner),
         }
     }
 
     /// 覆盖安全配置（测试鉴权 / roots 策略）。
     pub fn with_security(mut self, security: Arc<SecurityConfig>) -> Self {
         self.security = security;
+        self
+    }
+
+    /// 覆盖退出登录执行器（测试）。
+    pub fn with_logout_runner(mut self, logout: Arc<dyn LogoutRunner>) -> Self {
+        self.logout = logout;
         self
     }
 }
@@ -92,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/copy", post(copy_sessions))
         .route("/sessions/:client/:session_id", get(session_detail))
         .route("/sessions/sync", post(sync_sessions))
+        .route("/logout", post(logout_client))
         .fallback(not_found)
         .with_state(state)
         // 鉴权在路由层统一处理：`GET /health` 永远放行，其余端点按配置校验 token。
@@ -145,6 +159,37 @@ async fn clients(State(state): State<AppState>) -> Result<Json<Value>, ApiError>
     serde_json::to_value(report)
         .map(Json)
         .map_err(|error| ApiError::internal(format!("探测器返回了无法序列化的结果：{error}")))
+}
+
+/// `POST /logout`：清掉某一客户端本机的登录态（不删 OFA 账号、不读 token 明文）。
+async fn logout_client(
+    State(state): State<AppState>,
+    payload: Result<Json<LogoutRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = payload.map_err(|rejection| {
+        ApiError::invalid_request(format!("请求体解析失败：{}", rejection.body_text()))
+    })?;
+    let target = request.target.clone();
+    let variant = request.variant.clone();
+    let runner = state.logout.clone();
+    let outcome = tokio::task::spawn_blocking(move || runner.run(request))
+        .await
+        .map_err(|error| ApiError::internal(format!("退出登录异常终止：{error}")))?
+        .map_err(run_error_to_api)?;
+    logging::info(&format!(
+        "POST /logout target={} variant={} cleared={}",
+        outcome
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or(target.as_str()),
+        outcome
+            .get("variant")
+            .and_then(Value::as_str)
+            .or(variant.as_deref())
+            .unwrap_or("-"),
+        outcome.get("cleared").and_then(Value::as_bool).unwrap_or(false)
+    ));
+    Ok(Json(outcome))
 }
 
 async fn start_switch(
@@ -441,6 +486,7 @@ fn run_error_to_api(error: crate::switch::RunError) -> ApiError {
     let status = match error.code {
         code::INVALID_REQUEST | code::NOT_SUPPORTED => StatusCode::BAD_REQUEST,
         code::SESSION_NOT_FOUND => StatusCode::NOT_FOUND,
+        code::CLIENT_RUNNING => StatusCode::CONFLICT,
         code::CLIENT_NOT_INSTALLED | code::CLIENT_STATE_ERROR => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

@@ -195,7 +195,16 @@ describe('mock 设置接口', () => {
     expect(settings.scheduler.checkin).toEqual({ enabled: true, times: ['09:00'] })
     expect(settings.scheduler.keepalive).toEqual({ enabled: true, times: ['22:00'] })
     expect(settings.scheduler.active).toEqual({ enabled: false, times: ['10:00'] })
-    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 })
+  })
+
+  it('autoRefreshMinutes 默认 0，PUT 后 GET 回显', async () => {
+    useMock()
+
+    expect((await api.getSettings()).credits.autoRefreshMinutes).toBe(0)
+
+    await api.updateSettings({ credits: { autoRefreshMinutes: 30 } })
+    expect((await api.getSettings()).credits.autoRefreshMinutes).toBe(30)
   })
 
   it('部分补丁只改指定字段，返回完整配置', async () => {
@@ -208,10 +217,10 @@ describe('mock 设置接口', () => {
     // 服务端负责去重升序
     expect(updated.scheduler.checkin).toEqual({ enabled: false, times: ['09:00', '18:00'] })
     expect(updated.scheduler.keepalive).toEqual({ enabled: true, times: ['22:00'] })
-    expect(updated.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+    expect(updated.credits).toEqual({ cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 })
 
     const credits = await api.updateSettings({ credits: { staleSec: 600 } })
-    expect(credits.credits).toEqual({ cacheTtlSec: 60, staleSec: 600 })
+    expect(credits.credits).toEqual({ cacheTtlSec: 60, staleSec: 600, autoRefreshMinutes: 0 })
     expect(mockSettings()).toEqual(credits)
   })
 

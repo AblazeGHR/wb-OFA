@@ -66,7 +66,7 @@ describe('设置页 · 保存', () => {
     })
     // 未改动的段保持原值
     expect(mockSettings().scheduler.checkin).toEqual({ enabled: true, times: ['09:00'] })
-    expect(mockSettings().credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+    expect(mockSettings().credits).toEqual({ cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 })
     await waitFor(() => expect(screen.getByTestId('settings-save')).toBeDisabled())
   })
 
@@ -77,9 +77,54 @@ describe('设置页 · 保存', () => {
     fireEvent.change(ttl, { target: { value: '120' } })
     fireEvent.click(screen.getByTestId('settings-save'))
 
-    await waitFor(() => expect(mockSettings().credits).toEqual({ cacheTtlSec: 120, staleSec: 300 }))
+    await waitFor(() => expect(mockSettings().credits).toEqual({ cacheTtlSec: 120, staleSec: 300, autoRefreshMinutes: 0 }))
     const puts = mockRequests().filter((request) => request.method === 'PUT')
     expect(puts[0].body).toEqual({ credits: { cacheTtlSec: 120 } })
+  })
+
+  it('自动刷新默认 0（关闭）', async () => {
+    renderPage()
+    const input = await screen.findByTestId('settings-auto-refresh')
+
+    expect(input).toHaveValue(0)
+    expect(screen.getByText(/0 = 关闭；开启后每 N 分钟自动刷新全部账号积分/)).toBeInTheDocument()
+  })
+
+  it('自动刷新改为 30 只提交 credits.autoRefreshMinutes', async () => {
+    renderPage()
+    const input = await screen.findByTestId('settings-auto-refresh')
+
+    fireEvent.change(input, { target: { value: '30' } })
+    fireEvent.click(screen.getByTestId('settings-save'))
+
+    await waitFor(() =>
+      expect(mockSettings().credits).toEqual({
+        cacheTtlSec: 60,
+        staleSec: 300,
+        autoRefreshMinutes: 30,
+      }),
+    )
+    const puts = mockRequests().filter((request) => request.method === 'PUT')
+    expect(puts[0].body).toEqual({ credits: { autoRefreshMinutes: 30 } })
+  })
+
+  it('自动刷新越界/小数/空值时提示并禁用保存', async () => {
+    renderPage()
+    const input = await screen.findByTestId('settings-auto-refresh')
+    const save = screen.getByTestId('settings-save')
+
+    fireEvent.change(input, { target: { value: '1441' } })
+    expect(await screen.findByText('不能大于 1440 分钟（24 小时）')).toBeInTheDocument()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+
+    fireEvent.change(input, { target: { value: '1.5' } })
+    expect(await screen.findByText('只能是非负整数分钟')).toBeInTheDocument()
+    expect(save).toBeDisabled()
+
+    fireEvent.change(input, { target: { value: '' } })
+    expect(await screen.findByText('请输入分钟数（0 = 关闭）')).toBeInTheDocument()
+    expect(save).toBeDisabled()
   })
 })
 

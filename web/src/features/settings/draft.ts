@@ -29,6 +29,8 @@ export const CACHE_TTL_MIN_SEC = 0
 export const CACHE_TTL_MAX_SEC = 3_600
 export const STALE_MIN_SEC = 60
 export const STALE_MAX_SEC = 86_400
+export const AUTO_REFRESH_MIN_MINUTES = 0
+export const AUTO_REFRESH_MAX_MINUTES = 1_440
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const TIME_INPUT_PATTERN = /^(\d{1,2})(?::(\d{1,2}))?$/
@@ -88,7 +90,24 @@ export function parseSecondsInput(
   return { ok: true, value }
 }
 
-/** 后端不接受的组合提前拦住：开启却没有时刻、超过 6 个时刻、秒数越界。 */
+export function parseMinutesInput(
+  raw: string,
+): { ok: true; value: number } | { ok: false; message: string } {
+  const text = raw.trim()
+  if (text.length === 0) return { ok: false, message: '请输入分钟数（0 = 关闭）' }
+  if (!/^\d+$/.test(text)) return { ok: false, message: '只能是非负整数分钟' }
+  const value = Number(text)
+  if (!Number.isInteger(value)) return { ok: false, message: '只能是非负整数分钟' }
+  if (value < AUTO_REFRESH_MIN_MINUTES) {
+    return { ok: false, message: `不能小于 ${AUTO_REFRESH_MIN_MINUTES} 分钟` }
+  }
+  if (value > AUTO_REFRESH_MAX_MINUTES) {
+    return { ok: false, message: `不能大于 ${AUTO_REFRESH_MAX_MINUTES} 分钟（24 小时）` }
+  }
+  return { ok: true, value }
+}
+
+/** 后端不接受的组合提前拦住：开启却没有时刻、超过 6 个时刻、秒数/周期越界。 */
 export function validateSettingsDraft(draft: Settings): string[] {
   const problems: string[] = []
 
@@ -117,6 +136,16 @@ export function validateSettingsDraft(draft: Settings): string[] {
   }
   if (!Number.isInteger(staleSec) || staleSec < STALE_MIN_SEC || staleSec > STALE_MAX_SEC) {
     problems.push(`过期阈值需在 ${STALE_MIN_SEC}-${STALE_MAX_SEC} 秒之间`)
+  }
+  const autoRefreshMinutes = draft.credits.autoRefreshMinutes
+  if (
+    !Number.isInteger(autoRefreshMinutes) ||
+    autoRefreshMinutes < AUTO_REFRESH_MIN_MINUTES ||
+    autoRefreshMinutes > AUTO_REFRESH_MAX_MINUTES
+  ) {
+    problems.push(
+      `自动刷新周期需在 ${AUTO_REFRESH_MIN_MINUTES}-${AUTO_REFRESH_MAX_MINUTES} 分钟之间（0 = 关闭）`,
+    )
   }
 
   return problems
@@ -154,6 +183,9 @@ export function diffSettings(current: Settings, draft: Settings): SettingsPatch 
   if (draft.credits.staleSec !== current.credits.staleSec) {
     credits.staleSec = draft.credits.staleSec
   }
+  if (draft.credits.autoRefreshMinutes !== current.credits.autoRefreshMinutes) {
+    credits.autoRefreshMinutes = draft.credits.autoRefreshMinutes
+  }
   if (Object.keys(credits).length > 0) patch.credits = credits
 
   return patch
@@ -170,6 +202,7 @@ export function patchSize(patch: SettingsPatch): number {
   if (patch.credits) {
     if (patch.credits.cacheTtlSec !== undefined) size += 1
     if (patch.credits.staleSec !== undefined) size += 1
+    if (patch.credits.autoRefreshMinutes !== undefined) size += 1
   }
   return size
 }
@@ -187,6 +220,7 @@ export function cloneSettings(settings: Settings): Settings {
     credits: {
       cacheTtlSec: settings.credits.cacheTtlSec,
       staleSec: settings.credits.staleSec,
+      autoRefreshMinutes: settings.credits.autoRefreshMinutes ?? 0,
     },
   }
 }

@@ -232,7 +232,7 @@ describe('设置与签到接口', () => {
       keepalive: { enabled: true, times: ['22:00'] },
       active: { enabled: false, times: ['10:00'] },
     },
-    credits: { cacheTtlSec: 60, staleSec: 300 },
+    credits: { cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 },
   }
 
   it('getSettings 解析顶层 scheduler / credits', async () => {
@@ -241,13 +241,13 @@ describe('设置与签到接口', () => {
     const settings = await api.getSettings()
 
     expect(settings.scheduler.checkin.times).toEqual(['09:00'])
-    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300 })
+    expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 })
   })
 
   it('updateSettings 只发送传入的嵌套字段', async () => {
     const { calls } = stubResponse(200, {
       ...settingsFixture,
-      credits: { cacheTtlSec: 120, staleSec: 300 },
+      credits: { cacheTtlSec: 120, staleSec: 300, autoRefreshMinutes: 0 },
     })
 
     const result = await api.updateSettings({ credits: { cacheTtlSec: 120 } })

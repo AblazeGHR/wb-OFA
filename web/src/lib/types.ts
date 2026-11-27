@@ -169,6 +169,8 @@ export interface CreditsSettings {
   cacheTtlSec: number
   /** 超过该秒数视为过期（stale）。 */
   staleSec: number
+  /** 自动刷新全部 active 账号积分的周期（分钟）；0 = 关闭。 */
+  autoRefreshMinutes: number
 }
 
 export type RotateStrategy = 'soonest' | 'richest'

@@ -10,6 +10,8 @@ import { Switch } from '../ui/Switch'
 import { useToast } from '../ui/toast'
 import { IconAlert, IconClose, IconPlus } from '../ui/icons'
 import {
+  AUTO_REFRESH_MAX_MINUTES,
+  AUTO_REFRESH_MIN_MINUTES,
   CACHE_TTL_MAX_SEC,
   CACHE_TTL_MIN_SEC,
   MAX_TIMES_PER_SCHEDULE,
@@ -21,6 +23,7 @@ import {
   addTime,
   cloneSettings,
   diffSettings,
+  parseMinutesInput,
   parseSecondsInput,
   parseTimeInput,
   patchSize,
@@ -56,6 +59,7 @@ export default function SettingsPage() {
   const [timeInputs, setTimeInputs] = useState<Record<ScheduleKind, string>>(EMPTY_TIME_INPUTS)
   const [cacheTtlInput, setCacheTtlInput] = useState('')
   const [staleInput, setStaleInput] = useState('')
+  const [autoRefreshInput, setAutoRefreshInput] = useState('')
   const syncedRef = useRef<string | null>(null)
 
   const current = data ?? null
@@ -64,11 +68,12 @@ export default function SettingsPage() {
   // 服务端下发的秒数同步到输入框；用户开始编辑（draft 非空）后不再覆盖
   useEffect(() => {
     if (!current || draft) return
-    const signature = `${current.credits.cacheTtlSec}/${current.credits.staleSec}`
+    const signature = `${current.credits.cacheTtlSec}/${current.credits.staleSec}/${current.credits.autoRefreshMinutes ?? 0}`
     if (syncedRef.current === signature) return
     syncedRef.current = signature
     setCacheTtlInput(String(current.credits.cacheTtlSec))
     setStaleInput(String(current.credits.staleSec))
+    setAutoRefreshInput(String(current.credits.autoRefreshMinutes ?? 0))
   }, [current, draft])
 
   const updateScheduler = (kind: ScheduleKind, patch: { enabled?: boolean; times?: string[] }) => {
@@ -78,7 +83,11 @@ export default function SettingsPage() {
     setDraft(next)
   }
 
-  const updateCredits = (patch: { cacheTtlSec?: number; staleSec?: number }) => {
+  const updateCredits = (patch: {
+    cacheTtlSec?: number
+    staleSec?: number
+    autoRefreshMinutes?: number
+  }) => {
     if (!value) return
     const next = cloneSettings(value)
     next.credits = { ...next.credits, ...patch }
@@ -97,6 +106,12 @@ export default function SettingsPage() {
     if (parsed.ok) updateCredits({ staleSec: parsed.value })
   }
 
+  const handleAutoRefreshChange = (raw: string) => {
+    setAutoRefreshInput(raw)
+    const parsed = parseMinutesInput(raw)
+    if (parsed.ok) updateCredits({ autoRefreshMinutes: parsed.value })
+  }
+
   const handleAddTime = (kind: ScheduleKind) => {
     if (!value) return
     const parsed = parseTimeInput(timeInputs[kind])
@@ -113,6 +128,7 @@ export default function SettingsPage() {
     if (current) {
       setCacheTtlInput(String(current.credits.cacheTtlSec))
       setStaleInput(String(current.credits.staleSec))
+      setAutoRefreshInput(String(current.credits.autoRefreshMinutes ?? 0))
     }
   }
 
@@ -136,6 +152,8 @@ export default function SettingsPage() {
     cacheTtlInput.trim().length === 0 || cacheTtlParsed.ok ? null : cacheTtlParsed.message
   const staleParsed = parseSecondsInput(staleInput, { min: STALE_MIN_SEC, max: STALE_MAX_SEC })
   const staleError = staleInput.trim().length === 0 || staleParsed.ok ? null : staleParsed.message
+  const autoRefreshParsed = parseMinutesInput(autoRefreshInput)
+  const autoRefreshError = autoRefreshParsed.ok ? null : autoRefreshParsed.message
 
   const canSave =
     Boolean(current) &&
@@ -144,6 +162,7 @@ export default function SettingsPage() {
     !hasTimeError &&
     !cacheTtlError &&
     !staleError &&
+    !autoRefreshError &&
     !saveMutation.isPending
 
   const handleSave = () => {
@@ -405,17 +424,46 @@ export default function SettingsPage() {
                   <span className="text-slate-400 dark:text-slate-500">秒</span>
                 </span>
               </label>
+
+              <label className="flex items-start justify-between gap-3 text-xs text-slate-600 sm:col-span-2 dark:text-slate-300">
+                <span className="min-w-0">
+                  自动刷新积分
+                  <span className="ml-1 text-[11px] text-slate-400 dark:text-slate-500">
+                    autoRefreshMinutes
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+                    0 = 关闭；开启后每 N 分钟自动刷新全部账号积分，结果进入任务记录
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                  <input
+                    type="number"
+                    min={AUTO_REFRESH_MIN_MINUTES}
+                    max={AUTO_REFRESH_MAX_MINUTES}
+                    step={1}
+                    inputMode="numeric"
+                    value={autoRefreshInput}
+                    onChange={(event) => handleAutoRefreshChange(event.target.value)}
+                    aria-label="自动刷新积分周期（分钟）"
+                    aria-invalid={Boolean(autoRefreshError)}
+                    data-testid="settings-auto-refresh"
+                    className={cn(INPUT_CLASSES, 'w-24')}
+                  />
+                  <span className="text-slate-400 dark:text-slate-500">分钟</span>
+                </span>
+              </label>
             </div>
 
-            {cacheTtlError || staleError ? (
+            {cacheTtlError || staleError || autoRefreshError ? (
               <p role="alert" className="mt-2 text-[11px] text-rose-600 dark:text-rose-400">
-                {cacheTtlError ?? staleError}
+                {cacheTtlError ?? staleError ?? autoRefreshError}
               </p>
             ) : null}
 
             <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">
               缓存有效期 {CACHE_TTL_MIN_SEC}-{CACHE_TTL_MAX_SEC} 秒，过期阈值 {STALE_MIN_SEC}-
-              {STALE_MAX_SEC} 秒（与后端校验范围一致）；阈值通常不小于缓存有效期。
+              {STALE_MAX_SEC} 秒，自动刷新周期 {AUTO_REFRESH_MIN_MINUTES}-{AUTO_REFRESH_MAX_MINUTES}{' '}
+              分钟（与后端校验范围一致）；阈值通常不小于缓存有效期。
             </p>
           </section>
 

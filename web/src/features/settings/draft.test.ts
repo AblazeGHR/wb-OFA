@@ -7,6 +7,7 @@ import {
   cloneSettings,
   diffSettings,
   normalizeTimes,
+  parseMinutesInput,
   parseSecondsInput,
   parseTimeInput,
   patchSize,
@@ -20,7 +21,7 @@ const base: Settings = {
     keepalive: { enabled: true, times: ['22:00'] },
     active: { enabled: false, times: ['10:00'] },
   },
-  credits: { cacheTtlSec: 60, staleSec: 300 },
+  credits: { cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 },
 }
 
 describe('parseTimeInput', () => {
@@ -112,11 +113,20 @@ describe('validateSettingsDraft', () => {
 
   it('两段秒数越界要拦住（范围与后端一致：0-3600 / 60-86400）', () => {
     const draft = cloneSettings(base)
-    draft.credits = { cacheTtlSec: 3_601, staleSec: 30 }
+    draft.credits = { cacheTtlSec: 3_601, staleSec: 30, autoRefreshMinutes: 0 }
     const problems = validateSettingsDraft(draft)
     expect(problems).toHaveLength(2)
     expect(problems[0]).toContain('缓存有效期')
     expect(problems[1]).toContain('过期阈值')
+  })
+
+  it('自动刷新周期越界/小数要拦住', () => {
+    const draft = cloneSettings(base)
+    draft.credits.autoRefreshMinutes = 1_441
+    expect(validateSettingsDraft(draft)[0]).toContain('自动刷新周期')
+
+    draft.credits.autoRefreshMinutes = 1.5
+    expect(validateSettingsDraft(draft)[0]).toContain('自动刷新周期')
   })
 
   it('合法配置没有问题', () => {
@@ -152,8 +162,15 @@ describe('diffSettings', () => {
     expect(diffSettings(base, draft)).toEqual({ credits: { cacheTtlSec: 120 } })
 
     const both = cloneSettings(base)
-    both.credits = { cacheTtlSec: 120, staleSec: 600 }
+    both.credits = { cacheTtlSec: 120, staleSec: 600, autoRefreshMinutes: 0 }
     expect(diffSettings(base, both)).toEqual({ credits: { cacheTtlSec: 120, staleSec: 600 } })
+  })
+
+  it('自动刷新周期单独变化时只提交该字段', () => {
+    const draft = cloneSettings(base)
+    draft.credits.autoRefreshMinutes = 30
+    expect(diffSettings(base, draft)).toEqual({ credits: { autoRefreshMinutes: 30 } })
+    expect(patchSize({ credits: { autoRefreshMinutes: 30 } })).toBe(1)
   })
 
   it('调度 + 秒数同时改动时两段都带上', () => {
@@ -176,5 +193,20 @@ describe('cloneSettings', () => {
     copy.credits.staleSec = 60
     expect(base.scheduler.checkin.times).toEqual(['09:00'])
     expect(base.credits.staleSec).toBe(300)
+  })
+})
+
+describe('parseMinutesInput', () => {
+  it('接受 0..1440 的整数分钟', () => {
+    expect(parseMinutesInput('0')).toEqual({ ok: true, value: 0 })
+    expect(parseMinutesInput('30')).toEqual({ ok: true, value: 30 })
+    expect(parseMinutesInput(' 1440 ')).toEqual({ ok: true, value: 1_440 })
+  })
+
+  it('拒绝越界、小数与空值', () => {
+    expect(parseMinutesInput('1441')).toMatchObject({ ok: false })
+    expect(parseMinutesInput('1.5')).toMatchObject({ ok: false })
+    expect(parseMinutesInput('-30')).toMatchObject({ ok: false })
+    expect(parseMinutesInput('')).toMatchObject({ ok: false, message: '请输入分钟数（0 = 关闭）' })
   })
 })

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import AccountsPage from './AccountsPage'
 import ClientsPage from './ClientsPage'
 import SessionsPage from './SessionsPage'
+import SettingsPage from './SettingsPage'
 import { ToastProvider } from '../ui/toast'
 import { resetMock } from '../../lib/mock'
 
@@ -66,5 +67,14 @@ describe('夜晚主题 · 账号页', () => {
     expectDarkClasses(screen.getByRole('heading', { name: 'Ablaze' }), ['dark:text-slate-100'])
     expectDarkClasses(screen.getByTestId('switch-global'), ['dark:border-slate-800'])
     expect(screen.getByTestId('accounts-cards').className).toContain('lg:grid-cols-2')
+  })
+})
+
+describe('夜晚主题 · 设置页', () => {
+  it('自动刷新积分输入框使用深色输入样式', async () => {
+    renderPage(<SettingsPage />)
+
+    const input = await screen.findByTestId('settings-auto-refresh')
+    expectDarkClasses(input, ['dark:bg-slate-950', 'dark:text-slate-100', 'dark:border-slate-700'])
   })
 })

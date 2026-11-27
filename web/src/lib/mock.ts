@@ -171,7 +171,7 @@ export const DEFAULT_SETTINGS: Settings = {
     keepalive: { enabled: true, times: ['22:00'] },
     active: { enabled: false, times: ['10:00'] },
   },
-  credits: { cacheTtlSec: 60, staleSec: 300 },
+  credits: { cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 },
   autoRotate: { enabled: false, strategy: 'soonest', intervalMinutes: 30, target: 'cli' },
 }
 
@@ -1008,7 +1008,7 @@ function handlePutSettings(body: unknown): MockResult {
     }
     const creditsPatch = patch.credits as Record<string, unknown>
     for (const key of Object.keys(creditsPatch)) {
-      if (key !== 'cacheTtlSec' && key !== 'staleSec') {
+      if (key !== 'cacheTtlSec' && key !== 'staleSec' && key !== 'autoRefreshMinutes') {
         return { status: 422, body: errorBody('invalid_request', `credits.${key} 未知`) }
       }
     }
@@ -1025,6 +1025,18 @@ function handlePutSettings(body: unknown): MockResult {
         return { status: 422, body: errorBody('invalid_request', value) }
       }
       next.credits.staleSec = value
+    }
+    if (creditsPatch.autoRefreshMinutes !== undefined) {
+      const value = validateSeconds(
+        creditsPatch.autoRefreshMinutes,
+        'credits.autoRefreshMinutes',
+        0,
+        1_440,
+      )
+      if (typeof value === 'string') {
+        return { status: 422, body: errorBody('invalid_request', value) }
+      }
+      next.credits.autoRefreshMinutes = value
     }
   }
 

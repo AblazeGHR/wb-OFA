@@ -222,6 +222,26 @@ class SwitchRequest(BaseModel):
     options: SwitchOptions = Field(default_factory=SwitchOptions)
 
 
+ClientTarget = Literal['workbuddy', 'ide', 'cli', 'vscode', 'jetbrains']
+
+
+class ClientLogoutRequest(BaseModel):
+    target: ClientTarget
+    variant: Variant | None = None
+
+
+class ClientLogoutResponse(BaseModel):
+    """`POST /api/clients/logout`：原样透传 sidecar 的结果（额外字段保留）。"""
+
+    model_config = ConfigDict(extra='allow')
+
+    ok: bool
+    target: str
+    variant: str | None = None
+    cleared: Any = None
+    message: str = ''
+
+
 class ClientsResponse(BaseModel):
     """`/api/clients`：透传 sidecar 的客户端探测结果 + 主服务侧的 sidecar 状态。"""
 

@@ -21,6 +21,7 @@ _CODE_STATUS = {
     'switch_in_progress': 409,
     'session_copy_in_progress': 409,
     'session_sync_in_progress': 409,
+    'client_running': 409,
     'invalid_request': 422,
     'not_supported': 501,
     'job_not_found': 404,
@@ -182,6 +183,11 @@ class SidecarClient:
     async def clients(self) -> dict[str, Any]:
         payload = await self._request('GET', '/clients')
         return payload if isinstance(payload, dict) else {}
+
+    async def logout(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """让客户端退出登录（sidecar 同步返回 200 结果，不是 job）。"""
+        body = await self._request('POST', '/logout', json=payload)
+        return body if isinstance(body, dict) else {}
 
     async def start_switch(self, payload: dict[str, Any]) -> str:
         """提交切号，返回 sidecar 的 jobId。冲突由 `SidecarError(switch_in_progress)` 表达。"""

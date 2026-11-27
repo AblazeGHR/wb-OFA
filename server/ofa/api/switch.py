@@ -19,6 +19,8 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from ..models import (
+    ClientLogoutRequest,
+    ClientLogoutResponse,
     ClientsResponse,
     JobAccepted,
     SessionsClient,
@@ -250,6 +252,35 @@ async def get_clients(runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]
         'probedAt': payload.get('probedAt'),
         'sidecar': runtime.sidecar_status(),
     }
+
+
+@router.post('/clients/logout', response_model=ClientLogoutResponse)
+async def logout_client(
+    payload: ClientLogoutRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """退出某个客户端的登录（只动客户端本地登录态，不碰 OFA 账号与凭据）。
+
+    - sidecar 409 `client_running` 原样映射（前端提示先退出应用）；
+    - 400 → 422 `invalid_request`，500 → 502（沿用 `SidecarError` 映射）；
+    - sidecar 不可达按契约映射 502。
+    """
+    await runtime.sidecar_supervisor.ensure_ready()
+    body = payload.model_dump(exclude_none=True)
+    try:
+        result = await runtime.sidecar.logout(body)
+    except SidecarError as exc:
+        if exc.code == 'sidecar_unavailable':
+            # 本端点契约：上游不可达按 502 Bad Gateway 返回
+            _raise_sidecar(
+                SidecarError('sidecar_unavailable', exc.message, status=502), runtime
+            )
+        _raise_sidecar(exc, runtime)
+    runtime.store.audit(
+        'client.logout',
+        detail={'target': payload.target, 'variant': payload.variant},
+    )
+    return result
 
 
 @router.post('/switch', response_model=JobAccepted)

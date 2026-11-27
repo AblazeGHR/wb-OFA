@@ -201,12 +201,17 @@ Base URL：`http://127.0.0.1:7870`
     "keepalive": {"enabled": true,  "times": ["22:00"]},
     "active":    {"enabled": false, "times": ["10:00"]}
   },
-  "credits": {"cacheTtlSec": 60, "staleSec": 300},
+  "credits": {"cacheTtlSec": 60, "staleSec": 300, "autoRefreshMinutes": 0},
   "autoRotate": {"enabled": false, "strategy": "soonest", "intervalMinutes": 30, "target": "cli"}
 }
 ```
 
 `times` 为本地时间 `HH:MM` 字符串数组（排序去重，最多 6 个）。`autoRotate.strategy` 仅 `soonest|richest`，间隔 5..1440 分钟，`target` 当前仅 `cli`。
+
+`credits.autoRefreshMinutes` 为自动刷新全部 active 账号积分的间隔（整数分钟，0..1440）：
+`0` 表示关闭（默认）。开启后调度器每隔 N 分钟提交一次 `credits.refresh` 任务
+（`force=True, reason=auto`）；首次在启动/热更新/改周期后等一个完整间隔才执行，
+手动全量刷新正在跑时本轮直接跳过（共用 dedupe key `credits.refresh:all`，不排队）。
 
 ### PUT /api/settings
 

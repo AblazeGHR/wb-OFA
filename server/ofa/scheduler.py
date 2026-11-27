@@ -97,6 +97,16 @@ class PendingRun:
 
 
 @dataclass
+class CreditsRuntime:
+    minutes: int | None = None
+    next_at: datetime | None = None
+    last_run_at: str | None = None
+    last_job_id: str | None = None
+    last_result: dict[str, Any] | None = None
+    last_skipped: str | None = None
+
+
+@dataclass
 class RotateRuntime:
     config: AutoRotateConfig | None = None
     next_at: datetime | None = None
@@ -127,6 +137,7 @@ class Scheduler:
         self._stopping = False
         self._runtime: dict[str, TaskRuntime] = {name: TaskRuntime() for name in TASK_NAMES}
         self._rotate = RotateRuntime()
+        self._credits = CreditsRuntime()
         # 假 jobs（单测）没有 db 时退化为进程内记录；真实 runtime 传同一个 Database
         self.run_store = run_store or SchedulerRunStore(getattr(jobs, 'db', None))
         self._pending: dict[str, PendingRun] = {}
@@ -144,6 +155,7 @@ class Scheduler:
         now = self._now()
         self._plan_startup(now)
         self._schedule_rotate(now)
+        self._schedule_credits(now)
         self._loop_task = asyncio.create_task(self._loop(), name='ofa-scheduler')
         log.info('调度器已启动：%s', self._describe_plan())
 
@@ -188,6 +200,25 @@ class Scheduler:
         aware = moment if moment.tzinfo is not None else moment.astimezone()
         return aware.isoformat(timespec='seconds')
 
+    def next_credits_at(self) -> str | None:
+        if self.settings_store.credits_auto_refresh_minutes() <= 0 or self._credits.next_at is None:
+            return None
+        moment = self._credits.next_at
+        aware = moment if moment.tzinfo is not None else moment.astimezone()
+        return aware.isoformat(timespec='seconds')
+
+    def credits_state(self) -> dict[str, Any]:
+        minutes = self.settings_store.credits_auto_refresh_minutes()
+        return {
+            'enabled': minutes > 0,
+            'intervalMinutes': minutes,
+            'nextRunAt': self.next_credits_at(),
+            'lastRunAt': self._credits.last_run_at,
+            'lastJobId': self._credits.last_job_id,
+            'lastResult': self._credits.last_result,
+            'lastSkipped': self._credits.last_skipped,
+        }
+
     def rotate_state(self) -> dict[str, Any]:
         cfg = self.settings_store.auto_rotate()
         return {
@@ -216,7 +247,12 @@ class Scheduler:
                 'lastJobId': runtime.last_job_id,
                 'lastSkipped': runtime.last_skipped,
             }
-        return {'running': self.running, 'tasks': tasks, 'rotate': self.rotate_state()}
+        return {
+            'running': self.running,
+            'tasks': tasks,
+            'rotate': self.rotate_state(),
+            'credits': self.credits_state(),
+        }
 
     # ── 循环 ─────────────────────────────────────────────
     async def _loop(self) -> None:
@@ -236,6 +272,8 @@ class Scheduler:
         now = self._now()
         if self._rotate_due(now):
             await self._run_rotate(now)
+        if self._credits_due(now):
+            await self._run_credits(now)
 
         pending = sorted(
             (item for item in self._pending.values() if item.next_at <= now),
@@ -267,6 +305,8 @@ class Scheduler:
         ]
         if self._rotate.next_at is not None:
             upcoming.append(self._rotate.next_at)
+        if self._credits.next_at is not None:
+            upcoming.append(self._credits.next_at)
         upcoming.extend(item.next_at for item in self._pending.values())
         if upcoming:
             timeout = min(MAX_SLEEP_SEC, max(1.0, (min(upcoming) - now).total_seconds()))
@@ -463,6 +503,57 @@ class Scheduler:
         runtime.last_skipped = 'failed'
         log.warning('调度任务 %s 失败且重试耗尽：%s', name, message)
 
+    # ── 自动刷新积分 ─────────────────────────────────────
+    def _schedule_credits(self, now: datetime) -> None:
+        """按当前设置排下一轮；启动/热更新/改周期都从 now 起等一个完整间隔。"""
+        minutes = self.settings_store.credits_auto_refresh_minutes()
+        self._credits.minutes = minutes
+        if minutes <= 0:
+            self._credits.next_at = None
+            return
+        self._credits.next_at = now + timedelta(minutes=minutes)
+
+    def _credits_due(self, now: datetime) -> bool:
+        if self.settings_store.credits_auto_refresh_minutes() <= 0:
+            return False
+        return self._credits.next_at is not None and now >= self._credits.next_at
+
+    async def _run_credits(self, now: datetime) -> None:
+        runtime = self._credits
+        minutes = self.settings_store.credits_auto_refresh_minutes()
+        # 先排下一轮：任务再久也不会在同一刻重入
+        runtime.next_at = now + timedelta(minutes=minutes) if minutes > 0 else None
+        runtime.last_run_at = now_iso()
+        runtime.last_result = None
+        try:
+            job_id, created = self.tasks.submit_credits_refresh('scheduler')
+        except Exception as exc:  # noqa: BLE001 - 提交失败只影响本轮
+            runtime.last_skipped = f'submit_error:{type(exc).__name__}'
+            log.warning('自动积分刷新提交失败：%s', type(exc).__name__)
+            return
+        if job_id is None:
+            runtime.last_skipped = 'no_account'
+            log.info('自动积分刷新跳过：没有 active 账号')
+            return
+        runtime.last_job_id = job_id
+        if not created:
+            # 手动全量刷新正在跑：本轮跳过，不排队、不等待
+            runtime.last_skipped = 'already_running'
+            log.info('自动积分刷新跳过：已有全量刷新任务（%s）', job_id)
+            return
+        runtime.last_skipped = None
+        finished = await self.jobs.wait(job_id, timeout=self.job_timeout)
+        job = self.jobs.get(job_id) if finished and hasattr(self.jobs, 'get') else None
+        if job is not None:
+            runtime.last_result = (
+                job.get('result')
+                if job.get('status') == 'done'
+                else {'status': job.get('status'), 'error': job.get('error')}
+            )
+            log.info('自动积分刷新结束（job=%s status=%s）', job_id, job.get('status'))
+        elif not finished:
+            log.warning('自动积分刷新超过 %ss 未结束（job=%s）', int(self.job_timeout), job_id)
+
     # ── 自动轮换 ─────────────────────────────────────────
     def _schedule_rotate(self, now: datetime) -> None:
         """按当前配置排下一轮（启动/热更新都从 now 起等一个完整间隔）。"""
@@ -522,6 +613,11 @@ class Scheduler:
             self._schedule_rotate(now)
             log.info('轮换配置已热更新：%s（间隔 %s 分钟）',
                      '开启' if cfg.enabled else '关闭', cfg.interval_minutes)
+        credits_minutes = self.settings_store.credits_auto_refresh_minutes()
+        if credits_minutes != self._credits.minutes:
+            self._schedule_credits(now)
+            log.info('自动积分刷新已热更新：%s（间隔 %s 分钟）',
+                     '开启' if credits_minutes > 0 else '关闭', credits_minutes)
         self._wake.set()
         log.info('调度配置已热更新：%s', self._describe_plan())
 
@@ -535,4 +631,7 @@ class Scheduler:
         cfg = self.settings_store.auto_rotate()
         if cfg.enabled:
             parts.append(f'rotate@{cfg.interval_minutes}min({cfg.strategy})')
+        minutes = self.settings_store.credits_auto_refresh_minutes()
+        if minutes > 0:
+            parts.append(f'credits-refresh@{minutes}min')
         return '、'.join(parts) or '全部关闭'

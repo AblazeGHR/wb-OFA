@@ -143,7 +143,7 @@ async def test_settings_get_defaults(client) -> None:
     assert body['scheduler']['checkin'] == {'enabled': True, 'times': ['09:00']}
     assert body['scheduler']['keepalive'] == {'enabled': True, 'times': ['22:00']}
     assert body['scheduler']['active'] == {'enabled': False, 'times': ['10:00']}
-    assert body['credits'] == {'cacheTtlSec': 60, 'staleSec': 300}
+    assert body['credits'] == {'cacheTtlSec': 60, 'staleSec': 300, 'autoRefreshMinutes': 0}
 
 
 async def test_settings_put_partial_and_hot_effect(client, runtime) -> None:
@@ -178,6 +178,11 @@ async def test_settings_put_partial_and_hot_effect(client, runtime) -> None:
         {'credits': {'cacheTtlSec': 'x'}},
         {'credits': {'staleSec': 5}},
         {'credits': {'nope': 1}},
+        {'credits': {'autoRefreshMinutes': -1}},
+        {'credits': {'autoRefreshMinutes': 1441}},
+        {'credits': {'autoRefreshMinutes': 1.5}},
+        {'credits': {'autoRefreshMinutes': True}},
+        {'credits': {'autoRefreshMinutes': '30'}},
     ],
 )
 async def test_settings_invalid_values_422(client, payload) -> None:
@@ -198,3 +203,29 @@ async def test_settings_normalizes_times(client) -> None:
     response = await client.put('/api/settings', json={'scheduler': {'checkin': {'times': ['9:5', '21:00']}}})
     assert response.status_code == 200
     assert response.json()['scheduler']['checkin']['times'] == ['09:05', '21:00']
+
+
+@pytest.mark.parametrize('minutes', [0, 30, 1440])
+async def test_settings_auto_refresh_minutes_accepts_bounds(client, runtime, minutes) -> None:
+    response = await client.put('/api/settings', json={'credits': {'autoRefreshMinutes': minutes}})
+    assert response.status_code == 200
+    assert response.json()['credits']['autoRefreshMinutes'] == minutes
+    assert (await client.get('/api/settings')).json()['credits']['autoRefreshMinutes'] == minutes
+    assert runtime.settings_store.credits_auto_refresh_minutes() == minutes
+
+
+async def test_settings_auto_refresh_defaults_off(client, runtime) -> None:
+    body = (await client.get('/api/settings')).json()
+    assert body['credits']['autoRefreshMinutes'] == 0
+    state = runtime.scheduler.credits_state()
+    assert state['enabled'] is False
+    assert state['nextRunAt'] is None
+
+
+async def test_settings_auto_refresh_hot_update_resets_scheduler(client, runtime) -> None:
+    response = await client.put('/api/settings', json={'credits': {'autoRefreshMinutes': 15}})
+    assert response.status_code == 200
+    state = runtime.scheduler.credits_state()
+    assert state['enabled'] is True
+    assert state['intervalMinutes'] == 15
+    assert state['nextRunAt'] is not None

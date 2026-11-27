@@ -71,6 +71,17 @@ def build_fake_upstream() -> FastAPI:
 def seed(settings: Settings) -> dict:
     runtime = Runtime.create(settings)
     try:
+        # e2e 只测网关：关掉调度任务，避免启动补跑拿着假 token 打上游并把账号
+        # 标成 need_relogin（这会让选号 503，且失败与否取决于当前钟点）。
+        runtime.settings_store.update(
+            {
+                'scheduler': {
+                    'checkin': {'enabled': False},
+                    'keepalive': {'enabled': False},
+                    'active': {'enabled': False},
+                }
+            }
+        )
         account = runtime.store.upsert_login(
             variant='cn',
             uid='u-e2e-0001',

@@ -180,6 +180,7 @@ class SchedulerSettings(BaseModel):
 class CreditsSettings(BaseModel):
     cacheTtlSec: int
     staleSec: int
+    autoRefreshMinutes: int = 0
 
 
 class AutoRotateSettings(BaseModel):

@@ -88,7 +88,9 @@ class Runtime:
         )
         session_links = SessionLinkService(db, store, settings, sidecar)
         housekeeping = Housekeeping(db, settings)
-        tasks = TaskService(jobs, store, checkin, refresher, locks, rotate=rotate)
+        tasks = TaskService(
+            jobs, store, checkin, refresher, locks, rotate=rotate, credits=credits
+        )
         scheduler = Scheduler(tasks, settings_store, jobs)
         return cls(
             settings=settings,

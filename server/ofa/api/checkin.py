@@ -90,6 +90,9 @@ async def checkin_status(
         )
         if status.ok and status.today_checked_in and not account.get('checkedInToday'):
             runtime.store.mark_checked_in(account['id'])
+        elif status.ok and not status.today_checked_in and account.get('checkedInToday'):
+            # 上游明确说今天没签：清掉本地错误记录，避免列表继续显示“已签到”。
+            runtime.store.clear_checked_in(account['id'])
 
     if targets:
         await asyncio.gather(*(probe_one(account) for account in targets))

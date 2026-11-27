@@ -526,6 +526,14 @@ class AccountStore:
                 (stamp, account_id),
             )
 
+    def clear_checked_in(self, account_id: str) -> None:
+        """上游明确「今日未签到」时清掉错误的本地区间（例如把失败误记成已签到）。"""
+        with self.db.write() as conn:
+            conn.execute(
+                'UPDATE accounts SET last_checkin_at = NULL WHERE id = ?',
+                (account_id,),
+            )
+
     def add_checkin_log(self, account_id: str, kind: str, status: str, message: str = '') -> int:
         """写一条 checkin_logs（kind: checkin|travel|active|keepalive；status: ok|already|failed|skipped）。"""
         safe = scrub(message or '')[:500]

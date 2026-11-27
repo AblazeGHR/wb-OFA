@@ -146,6 +146,22 @@ async def test_status_api_local_and_probe(runtime, client, seed_account, monkeyp
     assert listed['lastCheckinAt']
 
 
+async def test_status_api_clears_wrong_local_checked_in(runtime, client, seed_account, monkeypatch) -> None:
+    """上游明确今天没签时，清掉本地误记的 last_checkin_at。"""
+    account = seed_account()
+    runtime.store.mark_checked_in(account['id'])
+
+    async def fake_status(variant, secrets):
+        return CheckinStatus(True, today_checked_in=False)
+
+    monkeypatch.setattr(runtime.checkin.client, 'checkin_status', fake_status)
+    await client.get('/api/checkin/status?probe=true')
+
+    public = runtime.store.get_public(account['id'])
+    assert public['checkedInToday'] is False
+    assert public['lastCheckinAt'] is None
+
+
 async def test_status_api_ai_entry_is_unsupported(client, seed_account) -> None:
     seed_account(variant='ai', uid='u-ai-12345678')
     body = (await client.get('/api/checkin/status')).json()

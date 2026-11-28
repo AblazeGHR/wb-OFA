@@ -274,7 +274,8 @@ async def get_client(
     client = payload.get('client')
     if not isinstance(client, dict):
         raise ApiError(502, 'sidecar_error', 'sidecar 返回的客户端信息格式异常')
-    return {'client': client}
+    # 与 /clients 保持同一脱敏/映射口径：uidHash 不出后端，输出 accountIds。
+    return {'client': _map_client_accounts(runtime, client)}
 
 
 @router.post('/clients/logout', response_model=ClientLogoutResponse)

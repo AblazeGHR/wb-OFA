@@ -5,7 +5,7 @@ import httpx
 import pytest
 import respx
 
-from tests.test_api_switch import SIDECAR, sidecar_down, sidecar_up
+from tests.test_api_switch import SIDECAR, _uid_hash, sidecar_down, sidecar_up
 
 TARGETS = ('workbuddy', 'ide', 'cli', 'vscode', 'jetbrains')
 
@@ -125,3 +125,25 @@ async def test_client_probe_does_not_leak_tokens(client) -> None:
     assert 'accessToken' not in text
     assert 'refreshToken' not in text
     assert 'Bearer ' not in text
+
+async def test_client_probe_maps_accounts_and_hides_uid_hash(client, seed_account) -> None:
+    account = seed_account(uid='u-11111111', variant='cn', nickname='国内号')
+    body = client_body('workbuddy')
+    body['client']['accountIds'] = []
+    body['client']['accounts'] = [
+        {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-11111111')},
+        {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-99999999')},
+    ]
+    with respx.mock(assert_all_called=False) as mock:
+        sidecar_up(mock)
+        mock.get(f'{SIDECAR}/clients/workbuddy').mock(
+            return_value=httpx.Response(200, json=body)
+        )
+        response = await client.get('/api/clients/workbuddy')
+
+    assert response.status_code == 200
+    item = response.json()['client']
+    assert item['accountIds'] == [account['id']]
+    assert item['accountId'] == account['id']
+    assert 'accounts' not in item
+    assert 'uidHash' not in response.text

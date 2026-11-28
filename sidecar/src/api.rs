@@ -2,7 +2,7 @@
 //!
 //! 只绑 `127.0.0.1`，仅主服务调用：
 //! - `GET /health`
-//! - `GET /clients`
+//! - `GET /clients`、`GET /clients/{target}`（单端探测，首屏逐端刷新不被最慢端拖住）
 //! - `POST /switch`（202 + `jobId`；冲突 409）
 //! - `GET /jobs/{id}`
 //! - `GET /sessions`、`POST /sessions/copy`、`GET /sessions/{client}/{id}`（会话第一片）
@@ -23,8 +23,8 @@ use crate::error::{code, ApiError};
 use crate::jobs::{Job, JobRuntime};
 use crate::logging;
 use crate::logout::{LogoutRequest, LogoutRunner, RealLogoutRunner};
-use crate::model::{SwitchInput, SwitchRequest};
-use crate::probe::{ClientsProbe, DefaultProbe};
+use crate::model::{SwitchInput, SwitchRequest, Target};
+use crate::probe::{ClientInfo, ClientsProbe, DefaultProbe};
 use crate::security::{self, SecurityConfig};
 use crate::sessions::sync::{self as session_sync, LinkCopy, SessionLink, SyncRequest};
 use crate::sessions::{self, AccountRef, Client as SessionClient, CopyRequest, CopyRunner};
@@ -99,6 +99,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/clients", get(clients))
+        .route("/clients/:target", get(client_one))
         .route("/switch", post(start_switch))
         .route("/jobs/:id", get(get_job))
         .route("/sessions", get(list_sessions))
@@ -190,6 +191,45 @@ async fn logout_client(
         outcome.get("cleared").and_then(Value::as_bool).unwrap_or(false)
     ));
     Ok(Json(outcome))
+}
+
+/// `GET /clients/{target}`：只探一端，响应就是 `/clients.clients[i]` 的同形对象。
+async fn client_one(
+    State(state): State<AppState>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(parsed) = Target::parse(&target).filter(|parsed| *parsed != Target::All) else {
+        return Err(unknown_client_target(&target));
+    };
+    let canonical = parsed.as_str();
+    let include_accounts = state.security.auth_enabled();
+    let probe = state.probe.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        // 与 /clients 一致：探测异常降级成 unavailable，不让单个客户端把首屏变成 500。
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            probe.probe_one(canonical, include_accounts)
+        })) {
+            Ok(Some(info)) => Some(info),
+            Ok(None) => None,
+            Err(_) => {
+                logging::warn(&format!("探测 {canonical} 时发生异常，按不可用处理"));
+                Some(ClientInfo::unavailable(canonical, "探测过程异常"))
+            }
+        }
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("客户端探测异常终止：{error}")))?
+    .ok_or_else(|| unknown_client_target(&target))?;
+    serde_json::to_value(info)
+        .map(Json)
+        .map_err(|error| ApiError::internal(format!("探测器返回了无法序列化的结果：{error}")))
+}
+
+fn unknown_client_target(raw: &str) -> ApiError {
+    ApiError::invalid_request(format!(
+        "未知 target: {}（支持 workbuddy/ide/cli/vscode/jetbrains）",
+        raw.trim()
+    ))
 }
 
 async fn start_switch(

@@ -56,6 +56,7 @@ def _listening_pid(port: int) -> int | None:
             ['netstat', '-ano', '-p', 'tcp'],
             capture_output=True,
             text=True,
+            errors='replace',
             timeout=5,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         ).stdout
@@ -84,6 +85,7 @@ def _kill_stale_sidecar(port: int) -> bool:
             ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
             capture_output=True,
             text=True,
+            errors='replace',
             timeout=5,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         ).stdout.lower()
@@ -97,6 +99,7 @@ def _kill_stale_sidecar(port: int) -> bool:
             ['taskkill', '/PID', str(pid), '/T', '/F'],
             capture_output=True,
             text=True,
+            errors='replace',
             timeout=8,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
@@ -121,6 +124,8 @@ class SidecarSupervisor:
         self._proc: Any = None
         self._state = 'stopped'  # stopped | starting | ready | failed
         self._last_start_at = 0.0
+        # 本进程内复用同一个 token：崩溃重启/重复 start() 不能换掉外部实例的密钥
+        self._token: str | None = settings.sidecar_token
 
     # ── 状态 ─────────────────────────────────────────────
     @property
@@ -155,16 +160,13 @@ class SidecarSupervisor:
         if self.running:
             return await self._wait_health('sidecar 已在运行')
 
-        token = self.settings.sidecar_token
-        if token:
-            # 外部（或预先指定）的 token：只放进内存，不下发、不落日志
-            self.client.set_token(token)
-        elif self.settings.sidecar_autostart:
+        token = self._token
+        if token is None and self.settings.sidecar_autostart:
             token = secrets.token_urlsafe(32)
-            self.client.set_token(token)
+            self._token = token
             log.info('sidecar 访问 token 已生成（仅注入子进程环境）')
-        else:
-            self.client.set_token(None)
+        # 外部（或预先指定）的 token：只放进内存，不下发、不落日志
+        self.client.set_token(token)
 
         if not self.settings.sidecar_autostart:
             log.info('sidecar 自动启动已关闭（OFA_SIDECAR_AUTOSTART=false）')
@@ -207,6 +209,15 @@ class SidecarSupervisor:
                 )
                 return True
 
+        # 走到这里说明健康检查/鉴权没通过；端口仍有监听时先清掉残留实例，
+        # 否则新进程绑不上端口，随后 _wait_health 可能反过来把旧实例当成自己的。
+        if token and _listening_pid(self.settings.sidecar_port) is not None:
+            log.warning('端口 %s 仍被占用，清理未通过鉴权的残留 sidecar', self.settings.sidecar_port)
+            if not _kill_stale_sidecar(self.settings.sidecar_port):
+                self._state = 'failed'
+                return False
+            await asyncio.sleep(0.3)
+
         binary = Path(self.settings.sidecar_binary)
         if not binary.is_file():
             log.warning('sidecar 可执行文件不存在：%s（切号类接口将返回 sidecar_unavailable）', binary)
@@ -228,9 +239,16 @@ class SidecarSupervisor:
         self._last_start_at = time.monotonic()
         log.info('sidecar 已拉起：pid=%s port=%s', getattr(self._proc, 'pid', '?'), self.settings.sidecar_port)
         ready = await self._wait_health('sidecar 健康检查')
+        if ready and token:
+            try:
+                await self.client.clients()
+            except SidecarError as exc:
+                log.warning('sidecar 鉴权校验失败（%s），清理并标记 down', exc.code)
+                _kill_stale_sidecar(self.settings.sidecar_port)
+                ready = False
         self._state = 'ready' if ready else 'failed'
         if not ready:
-            log.warning('sidecar 健康检查未通过（可能仍在启动），切号类接口暂不可用')
+            log.warning('sidecar 健康检查/鉴权未通过（可能仍在启动），切号类接口暂不可用')
         return ready
 
     async def stop(self) -> None:

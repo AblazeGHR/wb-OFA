@@ -10,6 +10,15 @@ from ofa.sidecar.client import SidecarError
 from ofa.sidecar.supervisor import SidecarSupervisor
 
 
+@pytest.fixture(autouse=True)
+def _never_touch_real_port(monkeypatch):
+    """supervisor 单测绝不能探测/杀死本机 7871 上的真实 sidecar。"""
+    import ofa.sidecar.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, '_listening_pid', lambda port: None)
+    monkeypatch.setattr(supervisor_module, '_kill_stale_sidecar', lambda port: True)
+
+
 class FakeProc:
     def __init__(self, pid: int = 4242, poll_result: int | None = None) -> None:
         self.pid = pid
@@ -258,12 +267,18 @@ async def test_stale_sidecar_with_wrong_token_is_replaced(settings, tmp_path, mo
     unauthorized = SidecarError('unauthorized', '缺少或错误的 X-OFA-Sidecar-Token', status=401)
     client = FakeClient([{'ok': True}, {'ok': True}], clients_error=unauthorized)
     spawned: list[list[str]] = []
+
+    def spawn(cmd, env):
+        client.clients_error = None  # 新实例与当前 token 一致
+        spawned.append(cmd)
+        return FakeProc()
+
     monkeypatch.setattr(supervisor_module, '_kill_stale_sidecar', lambda port: True)
-    supervisor = SidecarSupervisor(settings, client, spawn=lambda cmd, env: spawned.append(cmd))
+    supervisor = SidecarSupervisor(settings, client, spawn=spawn)
 
     assert await supervisor.start() is True
     assert supervisor.status == 'ready'
-    assert client.clients_calls == 1
+    assert client.clients_calls == 2  # 旧实例 401 + 新实例校验通过
     assert len(spawned) == 1
 
 
@@ -284,3 +299,50 @@ async def test_stale_sidecar_not_replaced_when_kill_refused(settings, tmp_path, 
     assert await supervisor.start() is False
     assert supervisor.status == 'down'
     assert spawned == []
+
+async def test_occupied_port_is_cleared_before_spawn(settings, tmp_path, monkeypatch) -> None:
+    """健康检查失败但端口仍被旧 sidecar 占用：必须先清理，避免新进程绑不上端口。"""
+    import ofa.sidecar.supervisor as supervisor_module
+
+    binary = tmp_path / 'ofa-sidecar.exe'
+    binary.write_bytes(b'dummy')
+    settings = dataclasses.replace(
+        settings, sidecar_autostart=True, sidecar_bin=binary, sidecar_token='tok'
+    )
+    down = SidecarError('sidecar_unavailable', 'down', status=503)
+    client = FakeClient([down, {'ok': True}])
+    killed: list[int] = []
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(supervisor_module, '_listening_pid', lambda port: 12345)
+    monkeypatch.setattr(
+        supervisor_module, '_kill_stale_sidecar', lambda port: killed.append(port) or True
+    )
+    supervisor = SidecarSupervisor(settings, client, spawn=lambda cmd, env: spawned.append(cmd))
+
+    assert await supervisor.start() is True
+    assert killed == [settings.sidecar_port]
+    assert len(spawned) == 1
+
+
+async def test_spawned_sidecar_with_wrong_token_is_not_marked_ready(
+    settings, tmp_path, monkeypatch
+) -> None:
+    import ofa.sidecar.supervisor as supervisor_module
+
+    binary = tmp_path / 'ofa-sidecar.exe'
+    binary.write_bytes(b'dummy')
+    settings = dataclasses.replace(
+        settings, sidecar_autostart=True, sidecar_bin=binary, sidecar_token='tok'
+    )
+    unauthorized = SidecarError('unauthorized', 'token mismatch', status=401)
+    client = FakeClient([{'ok': True}, {'ok': True}], clients_error=unauthorized)
+    killed: list[int] = []
+    monkeypatch.setattr(supervisor_module, '_listening_pid', lambda port: None)
+    monkeypatch.setattr(
+        supervisor_module, '_kill_stale_sidecar', lambda port: killed.append(port) or True
+    )
+    supervisor = SidecarSupervisor(settings, client, spawn=lambda cmd, env: FakeProc())
+
+    assert await supervisor.start() is False
+    assert supervisor.status == 'down'
+    assert killed  # 鉴权失败的实例被清理

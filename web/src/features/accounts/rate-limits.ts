@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { ApiError, api } from '../../lib/api'
 import type { RateLimitEntry, RateLimitsResponse } from '../../lib/types'
 
 export const rateLimitsQueryKey = ['rate-limits'] as const
@@ -15,8 +15,11 @@ export function useRateLimits() {
     staleTime: RATE_LIMIT_STALE_MS,
     retry: 0,
     refetchInterval: (query) => {
-      // 后端尚未提供该端点时（404）停止轮询，避免无意义请求
-      if (query.state.error) return false
+      // 只在端点不存在/未授权时停止；临时 5xx 继续轮询，否则 chip 会永久空缺
+      const error = query.state.error
+      if (error instanceof ApiError && (error.status === 404 || error.status === 401)) {
+        return false
+      }
       return typeof document !== 'undefined' && document.visibilityState === 'hidden'
         ? false
         : RATE_LIMIT_POLL_MS

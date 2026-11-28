@@ -261,18 +261,17 @@ async def get_client(
     target: ClientTarget,
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    """单端探测：原样透传 sidecar `GET /clients/{target}` 的 `client`。
+    """单端探测：包装 sidecar `GET /clients/{target}` 的单个 ClientInfo。
 
     未知 target 由 `ClientTarget` 在本地拦截（422），不会请求 sidecar；
     401/400/不可达沿用 `_map_error` 的既有映射。
     """
     await runtime.sidecar_supervisor.ensure_ready()
     try:
-        payload = await runtime.sidecar.client_info(target)
+        client = await runtime.sidecar.client_info(target)
     except SidecarError as exc:
         _raise_sidecar(exc, runtime)
-    client = payload.get('client')
-    if not isinstance(client, dict):
+    if not isinstance(client, dict) or not client.get('target'):
         raise ApiError(502, 'sidecar_error', 'sidecar 返回的客户端信息格式异常')
     # 与 /clients 保持同一脱敏/映射口径：uidHash 不出后端，输出 accountIds。
     return {'client': _map_client_accounts(runtime, client)}

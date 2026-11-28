@@ -12,16 +12,14 @@ TARGETS = ('workbuddy', 'ide', 'cli', 'vscode', 'jetbrains')
 
 def client_body(target: str) -> dict:
     return {
-        'client': {
-            'target': target,
-            'installed': True,
-            'running': False,
-            'runningKnown': True,
-            'accountId': None,
-            'version': '5.5.3',
-            'supported': True,
-            'detail': {'marker': f'{target}-detail'},
-        }
+        'target': target,
+        'installed': True,
+        'running': False,
+        'runningKnown': True,
+        'accountId': None,
+        'version': '5.5.3',
+        'supported': True,
+        'detail': {'marker': f'{target}-detail'},
     }
 
 
@@ -36,7 +34,7 @@ async def test_client_probe_passthrough_all_targets(client, target: str) -> None
         response = await client.get(f'/api/clients/{target}')
 
     assert response.status_code == 200
-    assert response.json() == body
+    assert response.json() == {'client': body}
     assert route.call_count == 1
     # 只加头，不把任何 token 写进响应
     assert 'token' not in response.text.lower()
@@ -113,7 +111,7 @@ async def test_client_probe_malformed_payload_returns_502(client) -> None:
 
 async def test_client_probe_does_not_leak_tokens(client) -> None:
     body = client_body('workbuddy')
-    body['client']['detail'] = {'settingsPath': 'C:/Users/x/.workbuddy'}
+    body['detail'] = {'settingsPath': 'C:/Users/x/.workbuddy'}
     with respx.mock(assert_all_called=False) as mock:
         sidecar_up(mock)
         mock.get(f'{SIDECAR}/clients/workbuddy').mock(
@@ -129,8 +127,8 @@ async def test_client_probe_does_not_leak_tokens(client) -> None:
 async def test_client_probe_maps_accounts_and_hides_uid_hash(client, seed_account) -> None:
     account = seed_account(uid='u-11111111', variant='cn', nickname='国内号')
     body = client_body('workbuddy')
-    body['client']['accountIds'] = []
-    body['client']['accounts'] = [
+    body['accountIds'] = []
+    body['accounts'] = [
         {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-11111111')},
         {'variant': 'cn', 'uidHash': _uid_hash('cn', 'u-99999999')},
     ]

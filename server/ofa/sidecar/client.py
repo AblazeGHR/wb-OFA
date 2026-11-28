@@ -185,7 +185,7 @@ class SidecarClient:
         return payload if isinstance(payload, dict) else {}
 
     async def client_info(self, target: str) -> dict[str, Any]:
-        """单端探测：`{"client": {...}}`（同步 200，无缓存）。"""
+        """单端探测：返回单个 ClientInfo（同步 200，无缓存）。"""
         body = await self._request('GET', f'/clients/{target}')
         return body if isinstance(body, dict) else {}
 

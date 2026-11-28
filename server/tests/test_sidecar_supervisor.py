@@ -264,7 +264,8 @@ async def test_stale_sidecar_with_wrong_token_is_replaced(settings, tmp_path, mo
     settings = dataclasses.replace(
         settings, sidecar_autostart=True, sidecar_bin=binary, sidecar_token='new-token'
     )
-    unauthorized = SidecarError('unauthorized', '缺少或错误的 X-OFA-Sidecar-Token', status=401)
+    # 真实客户端会把 HTTP 401 映射为 SidecarError(status=502, code=unauthorized)
+    unauthorized = SidecarError('unauthorized', '缺少或错误的 X-OFA-Sidecar-Token', status=502)
     client = FakeClient([{'ok': True}, {'ok': True}], clients_error=unauthorized)
     spawned: list[list[str]] = []
 

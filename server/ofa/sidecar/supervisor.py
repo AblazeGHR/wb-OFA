@@ -182,7 +182,8 @@ class SidecarSupervisor:
                 try:
                     await self.client.clients()  # 需要鉴权的轻量读接口，验证 token 是否一致
                 except SidecarError as exc:
-                    if exc.http_status != 401:
+                    # client 会把未映射的 401 归到 502，不能只看 http_status
+                    if exc.code != 'unauthorized':
                         log.warning('复用 sidecar 的鉴权校验失败：%s', exc.code)
                         self._state = 'failed'
                         return False

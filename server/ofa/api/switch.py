@@ -21,8 +21,10 @@ from fastapi.responses import JSONResponse
 from ..models import (
     ClientLogoutRequest,
     ClientLogoutResponse,
+    ClientTarget,
     ClientsResponse,
     JobAccepted,
+    SingleClientResponse,
     SessionsClient,
     SessionsCopyRequest,
     SwitchRequest,
@@ -252,6 +254,27 @@ async def get_clients(runtime: Runtime = Depends(get_runtime)) -> dict[str, Any]
         'probedAt': payload.get('probedAt'),
         'sidecar': runtime.sidecar_status(),
     }
+
+
+@router.get('/clients/{target}', response_model=SingleClientResponse)
+async def get_client(
+    target: ClientTarget,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """单端探测：原样透传 sidecar `GET /clients/{target}` 的 `client`。
+
+    未知 target 由 `ClientTarget` 在本地拦截（422），不会请求 sidecar；
+    401/400/不可达沿用 `_map_error` 的既有映射。
+    """
+    await runtime.sidecar_supervisor.ensure_ready()
+    try:
+        payload = await runtime.sidecar.client_info(target)
+    except SidecarError as exc:
+        _raise_sidecar(exc, runtime)
+    client = payload.get('client')
+    if not isinstance(client, dict):
+        raise ApiError(502, 'sidecar_error', 'sidecar 返回的客户端信息格式异常')
+    return {'client': client}
 
 
 @router.post('/clients/logout', response_model=ClientLogoutResponse)

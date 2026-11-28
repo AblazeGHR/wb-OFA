@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { describeError, isUnauthorized } from '../../lib/api'
 import { useNow } from '../../lib/clock'
@@ -43,6 +43,8 @@ function persistViewMode(mode: ViewMode): void {
 }
 
 /** 账号页（M1+）：卡片/表格切换、扫码登录、积分刷新与签到、删除。 */
+const FIRST_OPEN_REFRESH_KEY = 'ofa.accounts.autoRefreshOnOpen'
+
 export default function AccountsPage() {
   const { data, isPending, isError, error, refetch, isFetching } = useAccounts()
   const queryClient = useQueryClient()
@@ -53,6 +55,7 @@ export default function AccountsPage() {
   const [switchOpen, setSwitchOpen] = useState(false)
   const refreshAll = useAccountJob('credits')
   const checkinAll = useAccountJob('checkin')
+  const firstOpenRef = useRef(false)
   const now = useNow()
   const clientsQuery = useClients()
   const rateLimitsQuery = useRateLimits()
@@ -60,6 +63,19 @@ export default function AccountsPage() {
 
   const accounts = data?.accounts ?? []
   const checkinStatusQuery = useCheckinStatus(accounts.length > 0)
+
+  // 首次打开账号页自动刷新一次积分（每个标签页会话只触发一次，避免来回切页反复打上游）
+  useEffect(() => {
+    if (firstOpenRef.current || accounts.length === 0 || refreshAll.isRunning) return
+    firstOpenRef.current = true
+    try {
+      if (sessionStorage.getItem(FIRST_OPEN_REFRESH_KEY) === '1') return
+      sessionStorage.setItem(FIRST_OPEN_REFRESH_KEY, '1')
+    } catch {
+      return
+    }
+    refreshAll.start()
+  }, [accounts.length, refreshAll.isRunning, refreshAll.start])
 
   // 上游探测优先于本地 lastCheckinAt：在 wb-switch/客户端签过、OFA 没记录时也能显示已签到。
   const checkinByAccount = useMemo(

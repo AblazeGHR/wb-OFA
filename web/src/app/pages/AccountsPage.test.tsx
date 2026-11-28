@@ -6,7 +6,9 @@ import { ToastProvider } from '../ui/toast'
 import { resetMock, mockAccounts, mockCheckinLogs, mockRequests } from '../../lib/mock'
 import { ApiError, api } from '../../lib/api'
 
-function renderAccountsPage() {
+function renderAccountsPage({ allowFirstRefresh = false }: { allowFirstRefresh?: boolean } = {}) {
+  // 默认跳过「首次打开自动刷新」，避免把每个用例都变成额外任务；单独用例显式打开。
+  if (!allowFirstRefresh) sessionStorage.setItem('ofa.accounts.autoRefreshOnOpen', '1')
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   })
@@ -33,6 +35,20 @@ describe('账号页 · 空态', () => {
     expect(screen.getByText('还没有账号')).toBeInTheDocument()
     expect(screen.getByTestId('refresh-all')).toBeDisabled()
     expect(screen.getByTestId('add-account')).toBeEnabled()
+  })
+})
+
+describe('账号页 · 首次打开自动刷新', () => {
+  it('第一次打开页面自动触发一次全量积分刷新', async () => {
+    renderAccountsPage({ allowFirstRefresh: true })
+
+    await screen.findByTestId('account-card-acc_mock_cn_01')
+    await waitFor(() => {
+      const posts = mockRequests().filter(
+        (request) => request.method === 'POST' && request.path === '/api/accounts/credits/refresh',
+      )
+      expect(posts).toHaveLength(1)
+    })
   })
 })
 

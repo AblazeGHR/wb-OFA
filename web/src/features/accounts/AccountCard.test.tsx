@@ -376,16 +376,39 @@ describe('账号卡片 · 模型限额', () => {
     })
 
     expect(screen.getByTestId('rate-limit-count')).toHaveTextContent('2')
+    expect(screen.queryByTestId('rate-limit-model')).not.toBeInTheDocument()
     const lines = within(screen.getByTestId('rate-limit-tooltip')).getAllByText(/后恢复/)
     expect(lines[0]).toHaveTextContent('soon-model')
     expect(lines[1]).toHaveTextContent('slow-model')
   })
 
-  it('单个受限模型不显示数量角标', () => {
+  it('单个受限模型显示模型名而不是数量', () => {
     renderCard({ rateLimits: [{ model: 'only-model', resetAt: now + 5 * 60_000 }] })
 
     expect(screen.getByTestId('rate-limit-chip')).toBeInTheDocument()
+    expect(screen.getByTestId('rate-limit-model')).toHaveTextContent('only-model')
     expect(screen.queryByTestId('rate-limit-count')).not.toBeInTheDocument()
+  })
+
+  it('长模型名限制宽度并截断', () => {
+    renderCard({
+      rateLimits: [
+        {
+          model: 'a-very-long-model-name-that-should-be-truncated-in-the-chip',
+          resetAt: now + 5 * 60_000,
+        },
+      ],
+    })
+
+    const model = screen.getByTestId('rate-limit-model')
+    expect(model.className).toContain('max-w-[96px]')
+    expect(model.className).toContain('truncate')
+  })
+
+  it('模型名为空时显示未知模型', () => {
+    renderCard({ rateLimits: [{ model: null, resetAt: now + 5 * 60_000 }] })
+
+    expect(screen.getByTestId('rate-limit-model')).toHaveTextContent('未知模型')
   })
 
   it('全部恢复后 chip 自动消失', () => {

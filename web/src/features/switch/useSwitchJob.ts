@@ -5,6 +5,11 @@ import { isTerminalJobStatus } from '../../lib/format'
 import type { Job, SwitchRequest } from '../../lib/types'
 import { accountsQueryKey } from '../accounts/queries'
 import { clientsQueryKey } from '../clients/queries'
+import {
+  optimisticSwitchClients,
+  rollbackSwitchClients,
+  type ClientsSnapshot,
+} from '../clients/optimistic'
 import { describeSwitchError } from './errors'
 import { useJobPolling } from '../jobs/useJobPolling'
 
@@ -23,6 +28,7 @@ export function useSwitchJob(): SwitchController {
   const [jobId, setJobId] = useState<string | null>(null)
   const [startError, setStartError] = useState<string | null>(null)
   const settledRef = useRef<string | null>(null)
+  const snapshotRef = useRef<ClientsSnapshot | null>(null)
 
   const jobQuery = useJobPolling(jobId)
   const job = jobQuery.data ?? null
@@ -31,21 +37,37 @@ export function useSwitchJob(): SwitchController {
 
   const mutation = useMutation({
     mutationFn: (payload: SwitchRequest) => api.switchAccount(payload),
+    onMutate: (payload) => {
+      snapshotRef.current = optimisticSwitchClients(
+        queryClient,
+        payload.target,
+        payload.accountId,
+      )
+    },
     onSuccess: (accepted) => {
       settledRef.current = null
       setStartError(null)
       setJobId(accepted.jobId)
     },
-    onError: (error) => setStartError(describeSwitchError(error)),
+    onError: (error) => {
+      rollbackSwitchClients(queryClient, snapshotRef.current)
+      snapshotRef.current = null
+      setStartError(describeSwitchError(error))
+    },
   })
 
   useEffect(() => {
     if (!jobIdValue || !jobStatus || !isTerminalJobStatus(jobStatus)) return
     if (settledRef.current === jobIdValue) return
     settledRef.current = jobIdValue
-    // 切号完成后立即回源一次：客户端探测 + 账号列表（图标/当前端/积分时间一起更新）
-    void queryClient.invalidateQueries({ queryKey: clientsQueryKey, refetchType: 'all' })
-    void queryClient.invalidateQueries({ queryKey: accountsQueryKey, refetchType: 'all' })
+    if (jobStatus === 'done') {
+      // 切号完成后立即回源一次：客户端探测 + 账号列表（图标/当前端/积分时间一起更新）
+      void queryClient.invalidateQueries({ queryKey: clientsQueryKey, refetchType: 'all' })
+      void queryClient.invalidateQueries({ queryKey: accountsQueryKey, refetchType: 'all' })
+    } else {
+      rollbackSwitchClients(queryClient, snapshotRef.current)
+    }
+    snapshotRef.current = null
   }, [jobIdValue, jobStatus, queryClient])
 
   const start = useCallback(

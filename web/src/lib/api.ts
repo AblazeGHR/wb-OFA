@@ -7,6 +7,7 @@ import type {
   CheckinStatusResponse,
   ClientLogoutRequest,
   ClientLogoutResponse,
+  ClientProbeResponse,
   ClientsResponse,
   GatewayProtocol,
   GatewaySettings,
@@ -460,6 +461,11 @@ export const api = {
   /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */
   listClients(signal?: AbortSignal): Promise<ClientsResponse> {
     return request<ClientsResponse>('/api/clients', { signal })
+  },
+
+  /** GET /api/clients/{target} —— 单端探测（首屏逐端亮起用）。 */
+  getClientProbe(target: string, signal?: AbortSignal): Promise<ClientProbeResponse> {
+    return request<ClientProbeResponse>(`/api/clients/${encodeURIComponent(target)}`, { signal })
   },
 
   /** POST /api/clients/logout —— 清除客户端登录态；运行中返回 409 client_running。 */

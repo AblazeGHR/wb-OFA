@@ -414,3 +414,73 @@ describe('账号页 · 退出客户端登录', () => {
     )
   })
 })
+
+describe('账号页 · 切号乐观 UI', () => {
+  it('点击图标立即乐观高亮，job 成功后回源真实探测', async () => {
+    resetMock({ enabled: true, latencyMs: 0, pollIntervalMs: 300 })
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    const workbuddy = within(card).getByTestId('client-mark-workbuddy')
+    expect(workbuddy).not.toHaveAttribute('data-active')
+    const before = mockRequests().filter(
+      (request) => request.method === 'GET' && request.path === '/api/clients/workbuddy',
+    ).length
+
+    fireEvent.click(workbuddy)
+
+    // job 还在轮询时就已经变绿（乐观缓存），不等待任务完成
+    await waitFor(
+      () =>
+        expect(within(card).getByTestId('client-mark-workbuddy')).toHaveAttribute(
+          'data-active',
+          'true',
+        ),
+      { timeout: 800 },
+    )
+
+    expect(await screen.findByText('切号完成', {}, { timeout: 6_000 })).toBeInTheDocument()
+    await waitFor(() => {
+      const after = mockRequests().filter(
+        (request) => request.method === 'GET' && request.path === '/api/clients/workbuddy',
+      ).length
+      expect(after).toBeGreaterThan(before)
+    })
+    expect(within(card).getByTestId('client-mark-workbuddy')).toHaveAttribute(
+      'data-active',
+      'true',
+    )
+  })
+
+  it('切号请求失败时回滚乐观高亮', async () => {
+    renderAccountsPage()
+
+    const card = await screen.findByTestId('account-card-acc_mock_cn_01')
+    const workbuddy = within(card).getByTestId('client-mark-workbuddy')
+    const deferred: { reject?: (error: unknown) => void } = {}
+    vi.spyOn(api, 'switchAccount').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          deferred.reject = reject
+        }),
+    )
+
+    fireEvent.click(workbuddy)
+    await waitFor(
+      () =>
+        expect(within(card).getByTestId('client-mark-workbuddy')).toHaveAttribute(
+          'data-active',
+          'true',
+        ),
+      { timeout: 800 },
+    )
+
+    deferred.reject?.(new ApiError(503, 'sidecar_unavailable', 'sidecar 未运行'))
+
+    await waitFor(() =>
+      expect(within(card).getByTestId('client-mark-workbuddy')).not.toHaveAttribute(
+        'data-active',
+      ),
+    )
+  })
+})

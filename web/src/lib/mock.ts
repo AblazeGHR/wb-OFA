@@ -84,6 +84,8 @@ export interface MockOptions {
   checkinLogs?: CheckinLog[]
   /** 覆盖五端探测结果。 */
   clients?: ClientProbe[]
+  /** 按 target 追加探测延迟（毫秒），用于验证首屏逐端亮起。 */
+  clientLatencies?: Record<string, number>
   /** 模拟 sidecar 未启动：clients/switch/sessions 全部 503 sidecar_unavailable。 */
   sidecarDown?: boolean
   /** 覆盖模型限额台账；不传则生成 Ablaze/Nova 两组样例。 */
@@ -140,6 +142,7 @@ interface MockState {
   loginSequence: LoginFlowStatus[]
   settings: Settings
   clients: ClientProbe[]
+  clientLatencies: Record<string, number>
   sidecarDown: boolean
   rateLimits: RateLimitAccount[]
   rateLimitScannedAt: string
@@ -415,6 +418,7 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     loginSequence: options.loginSequence ?? [...DEFAULT_LOGIN_SEQUENCE],
     settings: structuredClone(options.settings ?? DEFAULT_SETTINGS),
     clients: structuredClone(options.clients ?? defaultClients()),
+    clientLatencies: { ...(options.clientLatencies ?? {}) },
     sidecarDown: options.sidecarDown ?? false,
     rateLimits: structuredClone(options.rateLimits ?? defaultRateLimits()),
     rateLimitScannedAt: nowIso(),
@@ -1154,6 +1158,19 @@ function sessionsFor(client: SessionsClient, accountId: string): SessionSummary[
   return sessions
 }
 
+function handleClientProbe(target: string): MockResult {
+  const unavailable = sidecarGuard()
+  if (unavailable) return unavailable
+  if (!LOGOUT_TARGETS.includes(target)) {
+    return { status: 404, body: errorBody('client_not_found', '客户端不存在') }
+  }
+  const client = state.clients.find((entry) => entry.target === target)
+  if (!client) {
+    return { status: 404, body: errorBody('client_not_found', '客户端不存在') }
+  }
+  return { status: 200, body: { client: structuredClone(client) } }
+}
+
 function handleClientLogout(body: unknown): MockResult {
   const unavailable = sidecarGuard()
   if (unavailable) return unavailable
@@ -1408,6 +1425,11 @@ function handleRequest(request: MockRequest): MockResult {
     return handleClientLogout(request.body)
   }
 
+  const clientProbeMatch = /^\/api\/clients\/([^/]+)$/.exec(path)
+  if (clientProbeMatch && method === 'GET') {
+    return handleClientProbe(decodeURIComponent(clientProbeMatch[1]))
+  }
+
   if (path === '/api/rate-limits' && method === 'GET') {
     return {
       status: 200,
@@ -1551,6 +1573,15 @@ export async function handleMockRequest(request: MockRequest): Promise<MockResul
   if (state.requests.length > 50) state.requests.shift()
   if (state.latencyMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, state.latencyMs))
+  }
+  const targetMatch = /^\/api\/clients\/([^/]+)$/.exec(request.path)
+  const target = targetMatch ? decodeURIComponent(targetMatch[1]) : ''
+  const extraLatency =
+    request.method === 'GET' && LOGOUT_TARGETS.includes(target)
+      ? (state.clientLatencies[target] ?? 0)
+      : 0
+  if (extraLatency > 0) {
+    await new Promise((resolve) => setTimeout(resolve, extraLatency))
   }
   return handleRequest(request)
 }

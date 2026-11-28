@@ -266,6 +266,11 @@ export interface ClientLogoutResponse {
   ok: boolean
 }
 
+/** GET /api/clients/{target}（逐端探测）。 */
+export interface ClientProbeResponse {
+  client: ClientProbe
+}
+
 /** GET /api/clients */
 export interface ClientsResponse {
   clients: ClientProbe[]

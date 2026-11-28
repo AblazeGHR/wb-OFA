@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { RateLimitEntry } from '../../lib/types'
 import {
+  RATE_LIMIT_POLL_MS,
+  RATE_LIMIT_STALE_MS,
   activeRateLimits,
   formatRateLimitClock,
   formatRateLimitRemaining,
@@ -55,5 +57,12 @@ describe('模型限额 · 文案', () => {
     )
     expect(lines[0]).toBe('未知模型 · 5m 后恢复（17:35）')
     expect(lines[1]).toBe('slow · 2h 后恢复（19:30）')
+  })
+})
+
+describe('模型限额 · 轮询配置', () => {
+  it('15 秒轮询、10 秒 stale，让 429 后标识更快出现', () => {
+    expect(RATE_LIMIT_POLL_MS).toBe(15_000)
+    expect(RATE_LIMIT_STALE_MS).toBe(10_000)
   })
 })

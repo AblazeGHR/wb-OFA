@@ -6,6 +6,11 @@ import { isTerminalJobStatus } from '../../lib/format'
 import type { ClientTarget, Job, SwitchRequest } from '../../lib/types'
 import { accountsQueryKey } from '../accounts/queries'
 import { clientsQueryKey } from '../clients/queries'
+import {
+  optimisticSwitchClients,
+  rollbackSwitchClients,
+  type ClientsSnapshot,
+} from '../clients/optimistic'
 import { useJobPolling } from '../jobs/useJobPolling'
 import { describeSwitchError, describeSwitchJobError } from './errors'
 
@@ -36,6 +41,7 @@ export function useDirectSwitch() {
   const [jobId, setJobId] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingSwitch | null>(null)
   const settledRef = useRef<string | null>(null)
+  const snapshotRef = useRef<ClientsSnapshot | null>(null)
 
   const jobQuery = useJobPolling(jobId)
   const job = jobQuery.data ?? null
@@ -45,10 +51,17 @@ export function useDirectSwitch() {
     mutationFn: (payload: SwitchRequest) => api.switchAccount(payload),
     onMutate: (payload) => {
       settledRef.current = null
+      snapshotRef.current = optimisticSwitchClients(
+        queryClient,
+        payload.target,
+        payload.accountId,
+      )
       setPending({ accountId: payload.accountId, target: payload.target as ClientTarget })
     },
     onSuccess: (accepted) => setJobId(accepted.jobId),
     onError: (error) => {
+      rollbackSwitchClients(queryClient, snapshotRef.current)
+      snapshotRef.current = null
       setPending(null)
       setJobId(null)
       toast.push(describeSwitchError(error), 'error')
@@ -71,8 +84,10 @@ export function useDirectSwitch() {
         restart ? 'info' : 'success',
       )
     } else {
+      rollbackSwitchClients(queryClient, snapshotRef.current)
       toast.push(describeSwitchJobError(job), 'error')
     }
+    snapshotRef.current = null
     setPending(null)
     setJobId(null)
   }, [job, pending, queryClient, toast])
@@ -80,10 +95,12 @@ export function useDirectSwitch() {
   // 轮询本身失败（重试后仍无数据）：清掉 busy，避免图标一直转圈
   useEffect(() => {
     if (!jobError || !pending) return
+    rollbackSwitchClients(queryClient, snapshotRef.current)
+    snapshotRef.current = null
     setPending(null)
     setJobId(null)
     toast.push(`切号状态获取失败：${describeError(jobError)}`, 'error')
-  }, [jobError, pending, toast])
+  }, [jobError, pending, queryClient, toast])
 
   const start = useCallback(
     (accountId: string, target: ClientTarget) => {

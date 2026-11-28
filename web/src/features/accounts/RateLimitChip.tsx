@@ -12,7 +12,8 @@ export interface RateLimitChipProps {
 /**
  * 模型限额 chip：只在有“尚未恢复”的条目时渲染。
  *
- * - 数量 >1 时显示角标，单个受限模型不占额外宽度；
+ * - 单个受限模型显示模型名（最多 96px，超出省略）；
+ * - 多个受限模型显示数量角标；
  * - hover 按恢复时间升序展示 `模型 · 2h14m 后恢复（17:59）`；
  * - 本地每秒判定一次，跨过 resetAt 的条目自动消失，不依赖后端刷新。
  */
@@ -37,12 +38,20 @@ function ActiveRateLimitChip({ entries, className }: { entries: RateLimitEntry[]
         title={lines.join('\n')}
         className="inline-flex h-5 items-center gap-0.5 rounded-md bg-amber-50 px-1 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30"
       >
-        <IconGauge className="h-3.5 w-3.5" />
+        <IconGauge className="h-3.5 w-3.5 shrink-0" />
         {active.length > 1 ? (
           <span data-testid="rate-limit-count" className="tabular-nums">
             {active.length}
           </span>
-        ) : null}
+        ) : (
+          <span
+            data-testid="rate-limit-model"
+            className="max-w-[96px] truncate"
+            title={active[0].model?.trim() || '未知模型'}
+          >
+            {active[0].model?.trim() || '未知模型'}
+          </span>
+        )}
       </span>
       <span
         role="tooltip"

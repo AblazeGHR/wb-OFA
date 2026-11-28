@@ -16,7 +16,7 @@ import { LoginDialog } from '../../features/auth/LoginDialog'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 import { SwitchDialog } from '../../features/switch/SwitchDialog'
 import { useDirectSwitch } from '../../features/switch/useDirectSwitch'
-import { useClients } from '../../features/clients/queries'
+import { useClientProbes } from '../../features/clients/queries'
 import { rateLimitsByAccount, useRateLimits } from '../../features/accounts/rate-limits'
 import { JobProgressBanner } from '../../features/jobs/JobProgressBanner'
 import { useAccountJob } from '../../features/jobs/useAccountJob'
@@ -57,7 +57,7 @@ export default function AccountsPage() {
   const checkinAll = useAccountJob('checkin')
   const firstOpenRef = useRef(false)
   const now = useNow()
-  const clientsQuery = useClients()
+  const clientProbes = useClientProbes()
   const rateLimitsQuery = useRateLimits()
   const directSwitch = useDirectSwitch()
 
@@ -106,7 +106,7 @@ export default function AccountsPage() {
   const allCheckedIn =
     !noCheckinTargets && checkinEligible.every((account) => account.checkedInToday)
 
-  const probes = clientsQuery.data?.clients ?? []
+  const probes = clientProbes.probes
   const rateLimits = useMemo(
     () => rateLimitsByAccount(rateLimitsQuery.data),
     [rateLimitsQuery.data],

@@ -4,17 +4,18 @@ import type { RateLimitEntry, RateLimitsResponse } from '../../lib/types'
 
 export const rateLimitsQueryKey = ['rate-limits'] as const
 
-/** 分钟级展示，60 秒轮询；页面隐藏时暂停（切回标签页会聚焦回源）。 */
-const RATE_LIMIT_POLL_MS = 60_000
+/** 15 秒轮询 + 10 秒 stale：网关 429 入账后卡片标识尽快出现。 */
+export const RATE_LIMIT_POLL_MS = 15_000
+export const RATE_LIMIT_STALE_MS = 10_000
 
 export function useRateLimits() {
   return useQuery<RateLimitsResponse>({
     queryKey: rateLimitsQueryKey,
     queryFn: ({ signal }) => api.listRateLimits(signal),
-    staleTime: 30_000,
+    staleTime: RATE_LIMIT_STALE_MS,
     retry: 0,
     refetchInterval: (query) => {
-      // 后端尚未提供该端点时（404）停止轮询，避免每分钟打一次无用请求
+      // 后端尚未提供该端点时（404）停止轮询，避免无意义请求
       if (query.state.error) return false
       return typeof document !== 'undefined' && document.visibilityState === 'hidden'
         ? false

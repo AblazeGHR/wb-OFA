@@ -243,6 +243,12 @@ class ClientLogoutResponse(BaseModel):
     message: str = ''
 
 
+class SingleClientResponse(BaseModel):
+    """`GET /api/clients/{target}`：原样透传 sidecar 的单个 ClientProbe。"""
+
+    client: dict[str, Any]
+
+
 class ClientsResponse(BaseModel):
     """`/api/clients`：透传 sidecar 的客户端探测结果 + 主服务侧的 sidecar 状态。"""
 

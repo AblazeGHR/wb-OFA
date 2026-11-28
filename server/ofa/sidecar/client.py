@@ -184,6 +184,11 @@ class SidecarClient:
         payload = await self._request('GET', '/clients')
         return payload if isinstance(payload, dict) else {}
 
+    async def client_info(self, target: str) -> dict[str, Any]:
+        """单端探测：`{"client": {...}}`（同步 200，无缓存）。"""
+        body = await self._request('GET', f'/clients/{target}')
+        return body if isinstance(body, dict) else {}
+
     async def logout(self, payload: dict[str, Any]) -> dict[str, Any]:
         """让客户端退出登录（sidecar 同步返回 200 结果，不是 job）。"""
         body = await self._request('POST', '/logout', json=payload)

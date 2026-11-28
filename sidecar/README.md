@@ -15,6 +15,7 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 |---|---|---|
 | GET | `/health` | `{"ok":true,"coreVersion":"0.1.57"}` |
 | GET | `/clients` | 五端探测：`{"clients":[...],"probedAt":"..."}`（含 `accounts` 当前账号指纹） |
+| GET | `/clients/{target}` | 单端探测：返回 `/clients.clients[i]` 的同形对象（首屏逐端刷新用） |
 | POST | `/switch` | `202 {"jobId":"job_..."}`；冲突 `409 switch_in_progress` |
 | GET | `/jobs/{id}` | 任务进度/结果；不存在 `404 job_not_found` |
 | GET | `/sessions` | 会话枚举（`client=workbuddy\|ide`） |
@@ -70,7 +71,7 @@ OFA 的**本机切号 sidecar**：一个只绑 `127.0.0.1:7871` 的内部 HTTP �
 }
 ```
 
-### 1.0 退出登录（`POST /logout`）
+### 1.1 退出登录（`POST /logout`）
 
 只清**本机客户端**的登录态（不删 OFA 账号、不碰其它账号的凭据），需要与 `/clients` 相同的
 sidecar token 鉴权：
@@ -101,7 +102,25 @@ sidecar token 鉴权：
   （message 含「请先退出应用」）。
 - 与切号/会话任务**不共用闸门**：调用方应在没有进行中任务时调用（见 §7 缺口）。
 
-### 1.1 当前账号指纹（`accounts`）
+### 1.2 单端探测（`GET /clients/{target}`）
+
+`target` ∈ `workbuddy|ide|cli|vscode|jetbrains`，响应就是 `/clients` 里对应条目**同形的单个对象**
+（含 `accounts`，鉴权规则也与 `/clients` 一致）：
+
+```jsonc
+// GET /clients/ide
+{"target":"ide","installed":true,"running":false,"runningKnown":true,
+ "accountId":null,"accounts":[],"version":"1.2.0","supported":true,
+ "detail":{ /* 与 /clients 中 ide 条目完全一致 */ }}
+```
+
+- 每个请求**只探一端**：首屏可以逐端刷新，不被最慢的一端（通常是 JetBrains/VS Code 的进程扫描）
+  拖住；不做全量缓存、不做节流，sidecar 仍然无状态。
+- 未知 target（含 `all`）→ `400 invalid_request`；探测实现 panic → 200 + `runningKnown:false`
+  的 unavailable 条目（与 `/clients` 的降级一致），不会变成 500。
+- `GET /clients` 行为不变（仍是并行探五端 + `probedAt`）。
+
+### 1.3 当前账号指纹（`accounts`）
 
 前端要在账号卡上给「当前启用端」打绿勾，需要把客户端里登录的 uid 对上 OFA 账号。
 客户端只暴露自己的 uid，所以 sidecar 返回**指纹**而不是 uid：
@@ -389,6 +408,9 @@ CARGO_HOME=E:/rust/cargo cargo test
   JetBrains 一次清所有装了插件的 IDE 且保留其它 Entry）、运行中 409（文件/行不变）、
   缺 variant / 未知 target / `all` / 非法 variant 400、坏 JSON 500 且文件不变、
   SQLite 空库无 `ItemTable` 视为未登录、响应不含 token/uid、HTTP 鉴权与 409/500 映射。
+- `tests/clients_one.rs`：单端探测：五端分别返回对应 target 且与 `/clients` 条目逐字段一致、
+  未知 target / `all` 400、无 token 401 且不触发探测、探测 panic 降级为 200 unavailable、
+  `/clients` 聚合路由不受影响。
 - `tests/accounts.rs`：`/clients` 的账号指纹：未启用鉴权时 `accounts` 为空且不读本地 uid、
   启用鉴权后正确返回 `variant`/`uidHash`、响应不含明文 uid、`accountId` 仍为 `null`、
   鉴权失败时**不触发探测**、`/health` 免鉴权且不含账号数据。
@@ -488,6 +510,7 @@ sidecar/
 │   ├── sessions.rs
 │   ├── sync.rs
 │   ├── logout.rs
+│   ├── clients_one.rs
 │   ├── accounts.rs
 │   └── security.rs
 ├── run.ps1 / run.sh

@@ -90,7 +90,7 @@ impl ClientInfo {
         }
     }
 
-    fn unavailable(target: &'static str, reason: &str) -> Self {
+    pub(crate) fn unavailable(target: &'static str, reason: &str) -> Self {
         Self {
             target,
             installed: false,
@@ -124,6 +124,11 @@ pub struct ClientsReport {
 /// 连本地 uid 都不读，避免把账号映射暴露给任意本机进程。
 pub trait ClientsProbe: Send + Sync {
     fn probe(&self, include_accounts: bool) -> ClientsReport;
+
+    /// 单个客户端探测；默认走真实分派（测试可覆盖，避免触发真实进程探测）。
+    fn probe_one(&self, target: &str, include_accounts: bool) -> Option<ClientInfo> {
+        probe_one(target, include_accounts)
+    }
 }
 
 /// 真实探测器。
@@ -136,28 +141,45 @@ impl ClientsProbe for DefaultProbe {
     }
 }
 
+/// 全部客户端（`/clients` 的固定顺序）。
+const ALL_CLIENTS: [Target; 5] = [
+    Target::Workbuddy,
+    Target::Ide,
+    Target::Cli,
+    Target::Vscode,
+    Target::Jetbrains,
+];
+
+/// 单个目标的探测分派：`probe_all` 与 [`probe_one`] 共用同一份映射，避免两处走偏。
+fn probe_target(target: Target, include_accounts: bool) -> ClientInfo {
+    match target {
+        Target::Workbuddy => probe_workbuddy(include_accounts),
+        Target::Ide => probe_ide(include_accounts),
+        Target::Cli => probe_cli(include_accounts),
+        Target::Vscode => probe_vscode(include_accounts),
+        Target::Jetbrains => probe_jetbrains(include_accounts),
+        Target::All => ClientInfo::unavailable("all", "all 不是单个客户端"),
+    }
+}
+
 /// 并行探测全部目标。
 pub fn probe_all(include_accounts: bool) -> ClientsReport {
-    let probes: [(&'static str, fn(bool) -> ClientInfo); 5] = [
-        (Target::Workbuddy.as_str(), probe_workbuddy),
-        (Target::Ide.as_str(), probe_ide),
-        (Target::Cli.as_str(), probe_cli),
-        (Target::Vscode.as_str(), probe_vscode),
-        (Target::Jetbrains.as_str(), probe_jetbrains),
-    ];
     let clients = std::thread::scope(|scope| {
-        let handles: Vec<_> = probes
+        let handles: Vec<_> = ALL_CLIENTS
             .iter()
-            .map(|(target, probe)| {
+            .map(|target| {
                 let target = *target;
                 scope.spawn(move || {
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        probe(include_accounts)
+                        probe_target(target, include_accounts)
                     })) {
                         Ok(info) => info,
                         Err(_) => {
-                            logging::warn(&format!("探测 {target} 时发生异常，按不可用处理"));
-                            ClientInfo::unavailable(target, "探测过程异常")
+                            logging::warn(&format!(
+                                "探测 {} 时发生异常，按不可用处理",
+                                target.as_str()
+                            ));
+                            ClientInfo::unavailable(target.as_str(), "探测过程异常")
                         }
                     }
                 })
@@ -165,11 +187,11 @@ pub fn probe_all(include_accounts: bool) -> ClientsReport {
             .collect();
         handles
             .into_iter()
-            .zip(probes.iter())
-            .map(|(handle, (target, _))| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| ClientInfo::unavailable(target, "探测线程异常"))
+            .zip(ALL_CLIENTS.iter())
+            .map(|(handle, target)| {
+                handle.join().unwrap_or_else(|_| {
+                    ClientInfo::unavailable(target.as_str(), "探测线程异常")
+                })
             })
             .collect::<Vec<ClientInfo>>()
     });
@@ -177,6 +199,37 @@ pub fn probe_all(include_accounts: bool) -> ClientsReport {
         clients,
         probed_at: logging::now_iso(),
     }
+}
+
+/// 单个客户端探测（`GET /clients/{target}`），返回与 [`probe_all`] 中对应条目同形的结果。
+///
+/// - 未知 target（含 `all`）返回 `None`；
+/// - 探测过程 panic 时降级为 [`ClientInfo::unavailable`]，不把异常抛给调用方；
+/// - 每个请求只探一端，不做任何缓存/节流（避免引入跨请求状态）。
+pub fn probe_one(target: &str, include_accounts: bool) -> Option<ClientInfo> {
+    probe_one_with(target, include_accounts, probe_target)
+}
+
+/// 可注入「实际探测函数」的版本（测试用它验证 panic 降级）。
+fn probe_one_with(
+    target: &str,
+    include_accounts: bool,
+    probe: fn(Target, bool) -> ClientInfo,
+) -> Option<ClientInfo> {
+    let parsed = Target::parse(target)?;
+    if parsed == Target::All {
+        return None;
+    }
+    let name = parsed.as_str();
+    Some(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            probe(parsed, include_accounts)
+        }))
+        .unwrap_or_else(|_| {
+            logging::warn(&format!("探测 {name} 时发生异常，按不可用处理"));
+            ClientInfo::unavailable(name, "探测过程异常")
+        }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +923,39 @@ mod tests {
             encode(claims.to_string().as_bytes()),
             encode(b"signature")
         )
+    }
+
+    #[test]
+    fn probe_one_rejects_unknown_and_aggregate_targets() {
+        for target in ["nope", "all", "", "  ", "workbuddy_"] {
+            assert!(probe_one(target, false).is_none(), "{target}");
+        }
+    }
+
+    #[test]
+    fn probe_one_dispatches_every_client() {
+        for name in ["workbuddy", "ide", "cli", "vscode", "jetbrains"] {
+            let info = probe_one(name, false).unwrap_or_else(|| panic!("{name} 应可探测"));
+            assert_eq!(info.target, name, "分派到了错误的探测函数");
+            assert!(info.accounts.is_empty(), "关闭 gating 时不得收集账号");
+        }
+        // 别名归一化：返回的 target 始终是规范名。
+        assert_eq!(
+            probe_one("desktop", false).map(|info| info.target),
+            Some("workbuddy")
+        );
+    }
+
+    #[test]
+    fn probe_one_degrades_to_unavailable_on_panic() {
+        fn exploding(_target: Target, _include_accounts: bool) -> ClientInfo {
+            panic!("模拟探测实现 panic");
+        }
+        let info = probe_one_with("ide", false, exploding).expect("已识别的 target 应返回结果");
+        assert_eq!(info.target, "ide");
+        assert!(!info.running_known);
+        assert!(!info.supported);
+        assert!(info.detail.get("error").and_then(Value::as_str).is_some());
     }
 
     #[test]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 Variant = Literal['cn', 'ai']
 AccountStatus = Literal['active', 'expired', 'need_relogin', 'disabled']
@@ -189,6 +189,18 @@ class AutoRotateSettings(BaseModel):
     intervalMinutes: int
     target: Literal['cli']
     switchWhenRunning: bool = False
+
+
+class AutostartStatus(BaseModel):
+    """GET/PUT /api/system/autostart。"""
+
+    supported: bool
+    enabled: bool
+    detail: str = ''
+
+
+class AutostartRequest(BaseModel):
+    enabled: StrictBool
 
 
 class AppSettings(BaseModel):

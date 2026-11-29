@@ -29,6 +29,11 @@ QUOTA_LINE = (
     '"event_name":"agent.model_call.completed","result":"failed"}\n'
 )
 RESET_TEXT = '将在 2026-11-29 20:50:36 UTC+8 重置'
+RESET_LINE = (
+    '[2026/11/29 02:38:18.820] [Info] [pid=55380] [Interruption] '
+    f'Catch block entered, error: 429 您的使用量已超出频率限制，{RESET_TEXT}，您也可以切换其他模型继续使用。 '
+    '(01a225bc-bd62-7ce5-b988-15335ea620e1/01a22244-c698-73ef-add0-d80fe9e55b06)\n'
+)
 #: `_line_epoch_ms` 按本机本地时区解释无时区的日志时间戳。
 FIRST_SEEN_MS = int(datetime(2026, 11, 29, 2, 38, 18, 818000).astimezone().timestamp() * 1000)
 RESET_MS = int(datetime(2026, 11, 29, 20, 50, 36, tzinfo=UTC8).timestamp() * 1000)
@@ -181,6 +186,18 @@ def test_unknown_reset_expiry_counts_from_latest_hit(runtime, seed_account, tmp_
 
     clock.advance(5 * 3600)  # 距最近一次 7h：过期
     assert scanner.scan() == []
+
+
+def test_adjacent_interruption_line_supplies_reset_time(runtime, seed_account, tmp_path) -> None:
+    """429 行没有重置时刻，紧跟的 [Interruption] 文案行有：必须关联到同一事件。"""
+    seed_account(uid=REAL_UID)
+    root = tmp_path / 'logs'
+    write_log(root, [AUTH_LINE.format(uid=REAL_UID), QUOTA_LINE, RESET_LINE])
+
+    rows = make_scanner(runtime, root).scan()
+
+    assert len(rows) == 1
+    assert rows[0]['limited'][0]['resetAt'] == RESET_MS
 
 
 def test_future_reset_is_kept_and_past_reset_dropped(runtime, seed_account, tmp_path) -> None:

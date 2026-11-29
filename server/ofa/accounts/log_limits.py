@@ -59,6 +59,11 @@ _LINE_TS = re.compile(
 _MODEL = re.compile(r'"model"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._:/-]{0,199})"')
 _UID = re.compile(r'\buid=([0-9a-zA-Z_-]{8,64})')
 _RESET_AT = re.compile(r'将在\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*UTC\+8\s*重置')
+_JSON_ID = re.compile(
+    r'"(?:conversation_request_id|message_id|requestId)"\s*:\s*"([0-9a-fA-F-]{8,64})"'
+)
+_RESET_ID = re.compile(r'\(([0-9a-fA-F]{8,64})/')
+_RESET_MARKER = '将在 '.encode('utf-8')
 
 _UTC8 = timezone(timedelta(hours=8))
 
@@ -124,8 +129,12 @@ def _file_has_needle(path: Path) -> bool:
 def _parse_file(path: Path) -> list[tuple[str, str, int, int]]:
     """逐行解析一个候选文件，返回 `(uid, model, first_seen_ms, reset_at_ms)`。
 
-    只 decode 可能带 uid 或限额判据的行；其余行只做字节判断。uid 在同一文件内
-    保持「最近一次」的值，供后续 429 行归因。
+    429 行本身通常不带官方重置时刻；紧跟的 `[Interruption] ... 将在 ... 重置`
+    行只带请求 id/消息 id，不带模型。这里按 id（或 5 秒内的最近事件）把两句
+    关联起来，避免把明明能拿到的恢复时间退化成“未知”。
+
+    只 decode 可能带 uid、限额判据或重置文案的行；其余行只做字节判断。
+    uid 在同一文件内保持「最近一次」的值，供后续 429 行归因。
     """
     fallback_ms = 0
     try:
@@ -133,40 +142,60 @@ def _parse_file(path: Path) -> list[tuple[str, str, int, int]]:
     except OSError:
         pass
 
-    rows: list[tuple[str, str, int, int]] = []
+    events: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    last_event: dict[str, Any] | None = None
     last_uid = ''
     try:
         handle = path.open('rb')
     except OSError:
-        return rows
+        return []
     with handle:
         for raw in handle:
             has_uid = b'AuthDoInitProbe' in raw and b'uid=' in raw
             has_event = any(needle in raw for needle in _NEEDLES)
-            if not (has_uid or has_event):
+            has_reset = _RESET_MARKER in raw or b'will reset at ' in raw
+            if not (has_uid or has_event or has_reset):
                 continue
             line = raw.decode('utf-8', 'replace')
+            line_ms = _line_epoch_ms(line) or fallback_ms
+
             if has_uid:
                 match = _UID.search(line)
                 if match is not None:
                     last_uid = match.group(1)
-            if not has_event or not last_uid:
-                continue
-            model_match = _MODEL.search(line)
-            if model_match is None:
-                continue
-            model = model_match.group(1).strip()
-            if not model:
-                continue
-            rows.append(
-                (
-                    last_uid,
-                    model,
-                    _line_epoch_ms(line) or fallback_ms,
-                    _reset_epoch_ms(line),
-                )
-            )
-    return rows
+
+            if has_event and last_uid:
+                model_match = _MODEL.search(line)
+                if model_match is not None:
+                    model = model_match.group(1).strip()
+                    if model:
+                        event = {
+                            'uid': last_uid,
+                            'model': model,
+                            'first_seen_ms': line_ms,
+                            'reset_at_ms': _reset_epoch_ms(line),
+                        }
+                        events.append(event)
+                        last_event = event
+                        for request_id in _JSON_ID.findall(line):
+                            by_id[request_id] = event
+
+            if has_reset:
+                reset_at = _reset_epoch_ms(line)
+                if reset_at:
+                    targets = [by_id[rid] for rid in _RESET_ID.findall(line) if rid in by_id]
+                    if not targets and last_event is not None:
+                        # 文案行与 429 行通常同毫秒相邻；限制窗口防止误配到旧事件
+                        if abs(line_ms - last_event['first_seen_ms']) <= 5_000:
+                            targets = [last_event]
+                    for target in targets:
+                        target['reset_at_ms'] = max(target['reset_at_ms'], reset_at)
+
+    return [
+        (event['uid'], event['model'], event['first_seen_ms'], event['reset_at_ms'])
+        for event in events
+    ]
 
 
 class LogLimitScanner:

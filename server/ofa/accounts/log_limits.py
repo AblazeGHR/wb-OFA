@@ -70,6 +70,7 @@ class _Hit:
     account_id: str
     model: str
     first_seen_ms: int
+    last_seen_ms: int
     reset_at_ms: int
     hits: int = 1
 
@@ -297,9 +298,10 @@ class LogLimitScanner:
             key = (account_id, model)
             hit = buckets.get(key)
             if hit is None:
-                buckets[key] = _Hit(account_id, model, first_seen, reset_at)
+                buckets[key] = _Hit(account_id, model, first_seen, first_seen, reset_at)
                 continue
             hit.first_seen_ms = min(hit.first_seen_ms, first_seen)
+            hit.last_seen_ms = max(hit.last_seen_ms, first_seen)
             hit.reset_at_ms = max(hit.reset_at_ms, reset_at)
             hit.hits += 1
 
@@ -326,8 +328,8 @@ class LogLimitScanner:
     def _alive(self, hit: _Hit, now_ms: int) -> bool:
         if hit.reset_at_ms > now_ms:  # 已知未来重置时刻：保留
             return True
-        if hit.reset_at_ms == 0:  # 未知：从 firstSeenAt 起保留 6 小时
-            return now_ms - hit.first_seen_ms <= self._unknown_keep * 1000
+        if hit.reset_at_ms == 0:  # 未知：从最近一次命中起保留 6 小时（重复命中续命）
+            return now_ms - hit.last_seen_ms <= self._unknown_keep * 1000
         return False  # 已知重置时刻已过
 
 

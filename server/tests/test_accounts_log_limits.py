@@ -165,8 +165,8 @@ def test_unknown_reset_is_kept_six_hours(runtime, seed_account, tmp_path) -> Non
     assert scanner.scan() == []  # 超过 6 小时丢弃
 
 
-def test_unknown_reset_expiry_counts_from_first_seen(runtime, seed_account, tmp_path) -> None:
-    """6 小时从 `firstSeenAt` 起算：后续再命中不延长未知限额的寿命。"""
+def test_unknown_reset_expiry_counts_from_latest_hit(runtime, seed_account, tmp_path) -> None:
+    """6 小时从最近一次命中起算：重复命中同一模型会续命，避免限额还在却提前消失。"""
     seed_account(uid=REAL_UID)
     root = tmp_path / 'logs'
     later = QUOTA_LINE.replace('02:38:18.818', '07:38:18.818')
@@ -176,7 +176,10 @@ def test_unknown_reset_expiry_counts_from_first_seen(runtime, seed_account, tmp_
 
     assert scanner.scan()[0]['limited'][0]['hitCount'] == 2
 
-    clock.advance(7 * 3600)  # 距首次 7h、距最近一次 2h
+    clock.advance(7 * 3600)  # 距首次 7h、距最近一次 2h：仍保留
+    assert scanner.scan()[0]['limited'][0]['firstSeenAt'] == FIRST_SEEN_MS
+
+    clock.advance(5 * 3600)  # 距最近一次 7h：过期
     assert scanner.scan() == []
 
 

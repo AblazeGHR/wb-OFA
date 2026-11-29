@@ -69,6 +69,16 @@ Base URL：`http://127.0.0.1:7870`
 
 ## 2. 账号与登录（M1）
 
+### GET /api/system/autostart
+
+当前用户级开机自启（Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `OFA` 值）：
+
+```json
+{"supported": true, "enabled": false, "detail": "未启用"}
+```
+
+`PUT /api/system/autostart` body `{"enabled": true}` 开启/关闭并返回最新状态；非 Windows `supported=false`，PUT 返回 422 `invalid_request`。开启会生成 `data/autostart.cmd` / `autostart.vbs`（隐藏窗口启动 `ofa serve`，日志写 `data/logs/autostart.log`），关闭只删注册表值、保留脚本。
+
 ### GET /api/health
 
 ```json

@@ -290,6 +290,7 @@ def test_serve_uses_settings_port(monkeypatch, settings, capsys) -> None:
     assert cli.main(['serve', '--port', '7999']) == cli.EXIT_OK
     assert calls['port'] == 7999
     assert calls['host'] == '127.0.0.1'
+    assert calls['log_config']['handlers']['ofa_file']['filename'].endswith('ofa.log')
     assert '7999' in capsys.readouterr().out
 
 

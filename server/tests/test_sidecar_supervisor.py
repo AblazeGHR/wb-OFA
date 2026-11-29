@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 
 import pytest
 
 from ofa.sidecar.client import SidecarError
+from ofa.sidecar import supervisor as supervisor_module
 from ofa.sidecar.supervisor import SidecarSupervisor
 
 
@@ -347,3 +349,15 @@ async def test_spawned_sidecar_with_wrong_token_is_not_marked_ready(
     assert await supervisor.start() is False
     assert supervisor.status == 'down'
     assert killed  # 鉴权失败的实例被清理
+
+def test_default_spawn_writes_sidecar_stderr_to_log(tmp_path) -> None:
+    import sys
+
+    log_path = tmp_path / 'logs' / 'sidecar.log'
+    env = dict(os.environ, OFA_SIDECAR_LOG=str(log_path))
+    proc = supervisor_module._default_spawn(
+        [sys.executable, '-c', 'import sys; sys.stderr.write("sidecar-boom")'], env
+    )
+    proc.wait(timeout=10)
+    assert log_path.is_file()
+    assert 'sidecar-boom' in log_path.read_text(encoding='utf-8', errors='replace')

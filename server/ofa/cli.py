@@ -8,6 +8,7 @@ CLI 一律走本地 REST（而不是直接读 DB），这样 CLI 与 Web 看到�
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import json
 import sys
@@ -800,6 +801,41 @@ def cmd_rotate_run_now(args: argparse.Namespace, settings: Settings, as_json: bo
     return EXIT_OK
 
 
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _serve_log_config(log_file: Path) -> dict[str, Any]:
+    """uvicorn 日志同时写控制台与 `data/logs/ofa.log`，进程被结束也留现场。"""
+    import uvicorn
+
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if log_file.exists() and log_file.stat().st_size > _LOG_MAX_BYTES:
+            log_file.write_bytes(b'')
+    except OSError:
+        pass
+    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    config['handlers']['ofa_file'] = {
+        'class': 'logging.FileHandler',
+        'formatter': 'default',
+        'filename': str(log_file),
+        'encoding': 'utf-8',
+    }
+    for name in ('uvicorn.error', 'uvicorn.access'):
+        logger = config['loggers'].setdefault(name, {'handlers': ['default'], 'level': 'INFO'})
+        handlers = list(logger.get('handlers') or [])
+        if 'ofa_file' not in handlers:
+            handlers.append('ofa_file')
+        logger['handlers'] = handlers
+    # 应用自己的 ofa.* 日志：默认没有 handler，补一个文件输出
+    config['loggers']['ofa'] = {
+        'handlers': ['default', 'ofa_file'],
+        'level': 'INFO',
+        'propagate': False,
+    }
+    return config
+
+
 def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     import uvicorn
 
@@ -808,17 +844,20 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> in
     host = args.host or settings.host
     port = int(args.port or settings.port)
     resolved = dataclasses.replace(settings, host=host, port=port)
+    log_file = Path(resolved.data_dir) / 'logs' / 'ofa.log'
     payload = {
         'url': f'http://{host}:{port}',
         'dataDir': str(resolved.data_dir),
         'adminToken': bool(resolved.admin_token),
+        'logFile': str(log_file),
     }
     if as_json:
         _print_json(payload)
     else:
         print(f"OFA 服务启动中：{payload['url']}  数据目录：{payload['dataDir']}")
         print(f"管理端鉴权：{'OFA_ADMIN_TOKEN 已设置' if resolved.admin_token else '未设置（仅本机）'}")
-    uvicorn.run(create_app(resolved), host=host, port=port)
+        print(f"日志：{payload['logFile']}")
+    uvicorn.run(create_app(resolved), host=host, port=port, log_config=_serve_log_config(log_file))
     return EXIT_OK
 
 

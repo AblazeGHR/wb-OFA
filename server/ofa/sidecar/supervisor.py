@@ -36,15 +36,36 @@ _STOP_TIMEOUT_SEC = 5.0
 Spawn = Callable[[list[str], dict[str, str]], Any]
 
 
+_SIDECAR_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+
 def _default_spawn(command: list[str], env: dict[str, str]) -> subprocess.Popen:
-    # 不接管 sidecar 的 stdout：它自己会把日志脱敏后写文件；用 PIPE 而没人读会阻塞子进程。
-    return subprocess.Popen(
-        command,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-    )
+    """拉起 sidecar；stderr 落到 `$OFA_SIDECAR_LOG`，否则下次崩溃没有现场。"""
+    stderr: Any = subprocess.DEVNULL
+    handle = None
+    log_path = env.get('OFA_SIDECAR_LOG')
+    if log_path:
+        try:
+            path = Path(log_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size > _SIDECAR_LOG_MAX_BYTES:
+                path.write_bytes(b'')
+            handle = path.open('ab')
+            stderr = handle
+        except OSError:
+            stderr = subprocess.DEVNULL
+    try:
+        proc = subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    finally:
+        if handle is not None:
+            handle.close()
+    return proc
 
 
 def _listening_pid(port: int) -> int | None:
@@ -230,6 +251,9 @@ class SidecarSupervisor:
         env = dict(os.environ)
         if token:
             env['OFA_SIDECAR_TOKEN'] = token
+        env['OFA_SIDECAR_LOG'] = str(
+            Path(self.settings.data_dir) / 'logs' / 'sidecar.log'
+        )
         try:
             self._proc = self._spawn(command, env)
         except Exception as exc:  # noqa: BLE001 - 拉不起来不算致命

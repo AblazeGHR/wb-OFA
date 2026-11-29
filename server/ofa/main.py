@@ -24,6 +24,7 @@ from .api import rotate as rotate_api
 from .api import session_links as session_links_api
 from .api import settings as settings_api
 from .api import switch as switch_api
+from .api import system as system_api
 from .api.deps import require_admin
 from .api.errors import ApiError, install_exception_handlers
 from .config import Settings
@@ -79,6 +80,7 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     app.include_router(jobs_api.router, prefix='/api', dependencies=guarded)
     app.include_router(checkin_api.router, prefix='/api', dependencies=guarded)
     app.include_router(settings_api.router, prefix='/api', dependencies=guarded)
+    app.include_router(system_api.router, prefix='/api', dependencies=guarded)
     app.include_router(switch_api.router, prefix='/api', dependencies=guarded)
     app.include_router(session_links_api.router, prefix='/api', dependencies=guarded)
     app.include_router(rotate_api.router, prefix='/api', dependencies=guarded)

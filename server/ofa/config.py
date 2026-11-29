@@ -151,6 +151,9 @@ class Settings:
     jobs_retention_days: int = DEFAULT_JOBS_RETENTION_DAYS
     jobs_max_rows: int = DEFAULT_JOBS_MAX_ROWS
     api_key_ips_max_per_key: int = DEFAULT_API_KEY_IPS_MAX_PER_KEY
+    #: 客户端日志根目录（`GET /api/rate-limits` 的日志扫描范围）。None = `~/.codebuddy/logs`；
+    #: 测试注入临时目录，避免碰真实 home。
+    client_logs_dir: Path | None = None
 
     # ── 派生路径 ──────────────────────────────────────────
     @property
@@ -238,6 +241,7 @@ class Settings:
             api_key_ips_max_per_key=_env_int(
                 environ, 'OFA_API_KEY_IPS_MAX_PER_KEY', DEFAULT_API_KEY_IPS_MAX_PER_KEY
             ),
+            client_logs_dir=_env_path(environ, 'OFA_CLIENT_LOGS_DIR'),
         )
 
 

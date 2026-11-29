@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from .accounts.checkin import CheckinService
+from .accounts.log_limits import LogLimitScanner
 from .accounts.login import LoginService
 from .accounts.refresh import TokenRefresher
 from .accounts.rotate import RotateService
@@ -51,6 +52,7 @@ class Runtime:
     gateway: GatewayService
     sidecar: SidecarClient
     sidecar_supervisor: SidecarSupervisor
+    log_limits: LogLimitScanner
     started_at: float = field(default_factory=time.monotonic)
 
     @classmethod
@@ -112,6 +114,7 @@ class Runtime:
             gateway=gateway,
             sidecar=sidecar,
             sidecar_supervisor=sidecar_supervisor,
+            log_limits=LogLimitScanner(store, log_dir=settings.client_logs_dir),
         )
 
     def uptime_sec(self) -> int:

@@ -839,11 +839,13 @@ def _serve_log_config(log_file: Path) -> dict[str, Any]:
 def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> int:
     import uvicorn
 
+    from .compat import install_windows_proactor_quiet
     from .main import create_app
 
     host = args.host or settings.host
     port = int(args.port or settings.port)
     resolved = dataclasses.replace(settings, host=host, port=port)
+    install_windows_proactor_quiet()
     log_file = Path(resolved.data_dir) / 'logs' / 'ofa.log'
     payload = {
         'url': f'http://{host}:{port}',

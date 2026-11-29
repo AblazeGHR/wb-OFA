@@ -88,7 +88,7 @@ def create_app(settings: Settings | None = None, runtime: Runtime | None = None)
     # 网关配置（模型别名/日志保留）：独立小模块，路径自带 /gateway 前缀。
     app.include_router(gateway_settings_admin.router, prefix='/api', dependencies=guarded)
     # 模型限额台账：模块自带 require_admin 与 `/rate-limits` 路径（同 tokenstats 的写法），
-    # 数据只来自网关自己的内存留痕，不扫客户端日志（见 ofa/api/rate_limits.py 顶部说明）。
+    # 网关内存留痕 + 只读扫描客户端日志（见 ofa/api/rate_limits.py 顶部说明）。
     app.include_router(rate_limits_api.router, prefix='/api')
     # 本机 Token 统计：独立模块自带 /api 前缀与 require_admin。
     tokenstats_router.install(app)

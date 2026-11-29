@@ -32,6 +32,8 @@ def settings(tmp_path) -> Settings:
         migrations_dir=MIGRATIONS,
         sidecar_autostart=False,
         switch_poll_sec=0.05,
+        # 限额日志扫描：测试一律指向临时空目录，绝不扫真实 ~/.codebuddy/logs。
+        client_logs_dir=tmp_path / 'client-logs',
     )
 
 

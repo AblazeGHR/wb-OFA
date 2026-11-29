@@ -60,6 +60,48 @@ describe('模型限额 · 文案', () => {
   })
 })
 
+describe('模型限额 · 恢复时间未知（resetAt=0）', () => {
+  it('resetAt=0 保持 0，不折算成 1970 或当前时刻', () => {
+    expect(normalizeResetAt(0)).toBe(0)
+    expect(formatRateLimitRemaining(0, NOW)).toBe('恢复时间未知')
+    expect(formatRateLimitClock(0, NOW)).toBe('等待恢复')
+  })
+
+  it('保留未知条目，排在已有时刻的条目之后', () => {
+    const entries = [
+      entry('unknown', 0),
+      entry('slow', NOW + 2 * HOUR),
+      entry('soon', NOW + 10 * MINUTE),
+    ]
+
+    expect(activeRateLimits(entries, NOW).map((item) => item.model)).toEqual([
+      'soon',
+      'slow',
+      'unknown',
+    ])
+  })
+
+  it('全部未知时也保留，不因为 <= now 被丢掉', () => {
+    const active = activeRateLimits([entry('quota_token_limit', 0)], NOW)
+    expect(active).toHaveLength(1)
+    expect(activeRateLimits([entry('unknown', 0)], NOW + 30 * 24 * HOUR)).toHaveLength(1)
+  })
+
+  it('tooltip 行不编造时刻；正常条目仍带倒计时与时刻', () => {
+    const lines = rateLimitLines(
+      [entry('quota_token_limit', 0), entry('slow', NOW + 2 * HOUR)],
+      NOW,
+    )
+    expect(lines[0]).toBe('slow · 2h 后恢复（19:30）')
+    expect(lines[1]).toBe('quota_token_limit · 恢复时间未知')
+  })
+
+  it('正常倒计时文案不回归', () => {
+    expect(formatRateLimitRemaining(NOW + 2 * HOUR + 14 * MINUTE, NOW)).toBe('2h14m 后恢复')
+    expect(formatRateLimitClock(NOW + 2 * HOUR + 14 * MINUTE, NOW)).toBe('19:44')
+  })
+})
+
 describe('模型限额 · 轮询配置', () => {
   it('15 秒轮询、10 秒 stale，让 429 后标识更快出现', () => {
     expect(RATE_LIMIT_POLL_MS).toBe(15_000)

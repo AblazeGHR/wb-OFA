@@ -18,6 +18,7 @@ import {
 import type {
   Account,
   AccountsSnapshot,
+  AutostartStatus,
   ApiErrorBody,
   CheckinKind,
   CheckinLog,
@@ -111,6 +112,10 @@ export interface MockOptions {
   tokenStats?: TokenStatsMockOptions
   /** 会话关联数据；forceConflict 强制每个副本都冲突。 */
   sessionLinks?: LinksMockOptions
+  /** 开机自启状态覆盖（默认 Windows + 关闭）。 */
+  autostart?: Partial<AutostartStatus>
+  /** 模拟注册表写入失败：PUT 返回 500 autostart_failed。 */
+  autostartFails?: boolean
 }
 
 interface MockJobState {
@@ -146,6 +151,8 @@ interface MockState {
   sidecarDown: boolean
   rateLimits: RateLimitAccount[]
   rateLimitScannedAt: string
+  autostart: AutostartStatus
+  autostartFails: boolean
   switchRestartRequired: boolean
   sessions: Map<string, SessionSummary[]>
   sessionCounts: { workbuddy: number; ide: number; vscode: number }
@@ -422,6 +429,8 @@ function createState(options: MockOptions = {}): MockState {  const accounts = (
     sidecarDown: options.sidecarDown ?? false,
     rateLimits: structuredClone(options.rateLimits ?? defaultRateLimits()),
     rateLimitScannedAt: nowIso(),
+    autostart: { supported: true, enabled: false, ...(options.autostart ?? {}) },
+    autostartFails: options.autostartFails ?? false,
     switchRestartRequired: options.switchRestartRequired ?? false,
     sessions: new Map(),
     sessionCounts: {
@@ -1359,6 +1368,25 @@ function handleTokenStats(
   return { status: 404, body: errorBody('not_found', '未知 token-stats 路径') }
 }
 
+function handleGetAutostart(): MockResult {
+  return { status: 200, body: structuredClone(state.autostart) }
+}
+
+function handlePutAutostart(body: unknown): MockResult {
+  if (state.autostartFails) {
+    return { status: 500, body: errorBody('autostart_failed', '写入登录项失败') }
+  }
+  if (!state.autostart.supported) {
+    return { status: 422, body: errorBody('autostart_unsupported', '仅 Windows 支持开机自启') }
+  }
+  if (typeof body !== 'object' || body === null || typeof (body as { enabled?: unknown }).enabled !== 'boolean') {
+    return { status: 422, body: errorBody('invalid_request', 'enabled 必须是布尔值') }
+  }
+  const enabled = (body as { enabled: boolean }).enabled
+  state.autostart = { ...state.autostart, enabled, detail: '' }
+  return { status: 200, body: structuredClone(state.autostart) }
+}
+
 function handleRequest(request: MockRequest): MockResult {
   const url = new URL(request.path, 'http://mock.local')
   const path = url.pathname
@@ -1394,6 +1422,11 @@ function handleRequest(request: MockRequest): MockResult {
   if (path === '/api/settings') {
     if (method === 'GET') return handleGetSettings()
     if (method === 'PUT') return handlePutSettings(request.body)
+  }
+
+  if (path === '/api/system/autostart') {
+    if (method === 'GET') return handleGetAutostart()
+    if (method === 'PUT') return handlePutAutostart(request.body)
   }
 
   if (path === '/api/checkin/logs' && method === 'GET') {

@@ -198,6 +198,34 @@ describe('mock 设置接口', () => {
     expect(settings.credits).toEqual({ cacheTtlSec: 60, staleSec: 300, autoRefreshMinutes: 0 })
   })
 
+  it('开机自启默认关闭，PUT 后 GET 回显；非 Windows 拒绝写入', async () => {
+    useMock()
+
+    expect(await api.getAutostart()).toEqual({ supported: true, enabled: false })
+
+    await api.setAutostart({ enabled: true })
+    expect((await api.getAutostart()).enabled).toBe(true)
+
+    await api.setAutostart({ enabled: false })
+    expect((await api.getAutostart()).enabled).toBe(false)
+
+    resetMock({ enabled: true, latencyMs: 0, autostart: { supported: false } })
+    await expect(api.setAutostart({ enabled: true })).rejects.toMatchObject({
+      status: 422,
+      code: 'autostart_unsupported',
+    })
+  })
+
+  it('开机自启写入失败返回 500 autostart_failed', async () => {
+    resetMock({ enabled: true, latencyMs: 0, autostartFails: true })
+
+    await expect(api.setAutostart({ enabled: true })).rejects.toMatchObject({
+      status: 500,
+      code: 'autostart_failed',
+    })
+    expect((await api.getAutostart()).enabled).toBe(false)
+  })
+
   it('autoRefreshMinutes 默认 0，PUT 后 GET 回显', async () => {
     useMock()
 

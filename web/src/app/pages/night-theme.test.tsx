@@ -77,4 +77,11 @@ describe('夜晚主题 · 设置页', () => {
     const input = await screen.findByTestId('settings-auto-refresh')
     expectDarkClasses(input, ['dark:bg-slate-950', 'dark:text-slate-100', 'dark:border-slate-700'])
   })
+
+  it('开机自启区沿用深色卡片样式', async () => {
+    renderPage(<SettingsPage />)
+
+    const section = await screen.findByTestId('autostart-section')
+    expectDarkClasses(section, ['dark:bg-slate-900', 'dark:border-slate-800'])
+  })
 })

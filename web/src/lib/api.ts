@@ -4,6 +4,8 @@ import type {
   AccountsSnapshot,
   ApiErrorBody,
   CheckinLogsResponse,
+  AutostartPatch,
+  AutostartStatus,
   CheckinStatusResponse,
   ClientLogoutRequest,
   ClientLogoutResponse,
@@ -461,6 +463,20 @@ export const api = {
   /** GET /api/clients —— 五端探测；sidecar 不可用返回 503。 */
   listClients(signal?: AbortSignal): Promise<ClientsResponse> {
     return request<ClientsResponse>('/api/clients', { signal })
+  },
+
+  /** GET /api/system/autostart —— 当前用户级开机自启状态。 */
+  getAutostart(signal?: AbortSignal): Promise<AutostartStatus> {
+    return request<AutostartStatus>('/api/system/autostart', { signal })
+  },
+
+  /** PUT /api/system/autostart —— 写入/删除登录自启项；平台不支持或注册失败返回 422/500。 */
+  setAutostart(payload: AutostartPatch, signal?: AbortSignal): Promise<AutostartStatus> {
+    return request<AutostartStatus>('/api/system/autostart', {
+      method: 'PUT',
+      body: payload,
+      signal,
+    })
   },
 
   /** GET /api/clients/{target} —— 单端探测（首屏逐端亮起用）。 */

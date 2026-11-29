@@ -34,6 +34,7 @@ import { useSaveSettings, useSettings } from '../../features/settings/queries'
 import { ThemePicker } from '../../features/settings/ThemePicker'
 import { GatewaySettingsSection } from '../../features/gateway/GatewaySettingsSection'
 import { AutoRotateSection } from '../../features/rotate/AutoRotateSection'
+import { AutostartSection } from '../../features/settings/AutostartSection'
 import { AdminTokenPrompt } from '../../features/system/AdminTokenPrompt'
 
 const INPUT_CLASSES =
@@ -470,6 +471,8 @@ export default function SettingsPage() {
           <GatewaySettingsSection />
 
           <AutoRotateSection />
+
+          <AutostartSection />
 
           {problems.length > 0 ? (
             <div

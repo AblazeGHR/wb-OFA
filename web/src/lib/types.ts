@@ -837,6 +837,25 @@ export interface RateLimitAccount {
   limited: RateLimitEntry[]
 }
 
+/* ── 开机自启（系统注册表）────────────────────────────── */
+
+/**
+ * GET/PUT /api/system/autostart
+ *
+ * 只做当前用户级的登录自启（HKCU Run），不需要管理员权限，也不改动数据目录。
+ * 非 Windows 平台 `supported=false`，此时 `enabled` 恒为 false。
+ */
+export interface AutostartStatus {
+  supported: boolean
+  enabled: boolean
+  /** 平台不支持或注册失败时的说明；正常为空。 */
+  detail?: string
+}
+
+export interface AutostartPatch {
+  enabled: boolean
+}
+
 /** GET /api/rate-limits —— 本机网关日志聚合出的模型限额。 */
 export interface RateLimitsResponse {
   /** ISO 8601 时间戳（后端契约）。 */

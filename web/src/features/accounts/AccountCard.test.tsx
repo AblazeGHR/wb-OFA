@@ -411,6 +411,16 @@ describe('账号卡片 · 模型限额', () => {
     expect(screen.getByTestId('rate-limit-model')).toHaveTextContent('未知模型')
   })
 
+  it('恢复时间未知（resetAt=0）仍显示 chip 与模型名', () => {
+    renderCard({ rateLimits: [{ model: 'quota_token_limit', resetAt: 0 }] })
+
+    expect(screen.getByTestId('rate-limit-chip')).toBeInTheDocument()
+    expect(screen.getByTestId('rate-limit-model')).toHaveTextContent('quota_token_limit')
+    const tooltip = screen.getByTestId('rate-limit-tooltip')
+    expect(tooltip).toHaveTextContent('quota_token_limit · 恢复时间未知')
+    expect(tooltip).not.toHaveTextContent('1970')
+  })
+
   it('全部恢复后 chip 自动消失', () => {
     renderCard({ rateLimits: [{ model: 'gone-model', resetAt: now - 60_000 }] })
 

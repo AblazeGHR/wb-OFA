@@ -294,6 +294,35 @@ def test_serve_uses_settings_port(monkeypatch, settings, capsys) -> None:
     assert '7999' in capsys.readouterr().out
 
 
+def test_serve_refuses_second_instance(monkeypatch, settings, capsys) -> None:
+    calls = []
+    monkeypatch.setattr(cli, 'Settings', type('FakeSettings', (), {'from_env': staticmethod(lambda *a, **k: settings)}))
+    monkeypatch.setattr(cli, 'acquire_serve_lock', lambda data_dir: (_ for _ in ()).throw(cli.AlreadyRunning('1234')))
+    monkeypatch.setattr('uvicorn.run', lambda *a, **k: calls.append(1))
+    assert cli.main(['serve']) == cli.EXIT_OK
+    assert calls == []
+    out = capsys.readouterr().out
+    assert '已在运行' in out
+    assert '1234' in out
+
+
+def test_serve_refuses_port_in_use(monkeypatch, settings, capsys) -> None:
+    calls = []
+    class Lock:
+        released = False
+        def release(self):
+            self.released = True
+    lock = Lock()
+    monkeypatch.setattr(cli, 'Settings', type('FakeSettings', (), {'from_env': staticmethod(lambda *a, **k: settings)}))
+    monkeypatch.setattr(cli, 'acquire_serve_lock', lambda data_dir: lock)
+    monkeypatch.setattr(cli, '_port_in_use', lambda host, port: True)
+    monkeypatch.setattr('uvicorn.run', lambda *a, **k: calls.append(1))
+    assert cli.main(['serve']) == cli.EXIT_ERROR
+    assert calls == []
+    assert lock.released
+    assert '已被其他进程占用' in capsys.readouterr().out
+
+
 def test_accounts_rename(use_api, capsys) -> None:
     renamed = dict(ACCOUNT, nickname='新昵称')
     fake = use_api(FakeApi({('PATCH', '/api/accounts/acc_01H'): renamed}))

@@ -20,6 +20,7 @@ from typing import Any, Sequence
 import httpx
 
 from .config import Settings
+from .instance import AlreadyRunning, acquire_serve_lock
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -853,14 +854,37 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, as_json: bool) -> in
         'adminToken': bool(resolved.admin_token),
         'logFile': str(log_file),
     }
-    if as_json:
-        _print_json(payload)
-    else:
-        print(f"OFA 服务启动中：{payload['url']}  数据目录：{payload['dataDir']}")
-        print(f"管理端鉴权：{'OFA_ADMIN_TOKEN 已设置' if resolved.admin_token else '未设置（仅本机）'}")
-        print(f"日志：{payload['logFile']}")
-    uvicorn.run(create_app(resolved), host=host, port=port, log_config=_serve_log_config(log_file))
-    return EXIT_OK
+    try:
+        lock = acquire_serve_lock(resolved.data_dir)
+    except AlreadyRunning as exc:
+        pid = f'（pid={exc.pid}）' if exc.pid else ''
+        print(f'OFA 已在运行{pid}，无需重复启动：{payload["url"]}')
+        return EXIT_OK
+
+    try:
+        if _port_in_use(host, port):
+            print(f'无法启动：{host}:{port} 已被其他进程占用。先运行 `ofa stop` 或结束占用进程。')
+            return EXIT_ERROR
+        if as_json:
+            _print_json(payload)
+        else:
+            print(f"OFA 服务启动中：{payload['url']}  数据目录：{payload['dataDir']}")
+            print(f"管理端鉴权：{'OFA_ADMIN_TOKEN 已设置' if resolved.admin_token else '未设置（仅本机）'}")
+            print(f"日志：{payload['logFile']}")
+        uvicorn.run(create_app(resolved), host=host, port=port, log_config=_serve_log_config(log_file))
+        return EXIT_OK
+    finally:
+        lock.release()
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=0.25):
+            return True
+    except OSError:
+        return False
 
 
 # ── Token 统计（只读扫描本机会话）────────────────────────

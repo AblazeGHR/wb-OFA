@@ -191,3 +191,12 @@ async def test_session_not_found_maps_to_404(settings) -> None:
             await client(settings).session_detail('workbuddy', 's1', {})
     assert caught.value.code == 'session_not_found'
     assert caught.value.http_status == 404
+
+
+async def test_local_client_ignores_socks_proxy_env(settings, monkeypatch) -> None:
+    """用户开了 SOCKS 代理但没装 socksio 时，构造 sidecar 客户端不能 ImportError。"""
+    monkeypatch.setenv('ALL_PROXY', 'socks5://127.0.0.1:9')
+    monkeypatch.setenv('HTTP_PROXY', 'http://127.0.0.1:9')
+    local = SidecarClient(settings)
+    assert local.client.trust_env is False
+    await local.aclose()

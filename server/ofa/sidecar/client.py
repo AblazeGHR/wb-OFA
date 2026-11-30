@@ -131,6 +131,9 @@ class SidecarClient:
                 timeout=timeout,
                 transport=self._transport,
                 headers={'Accept': 'application/json'},
+                # 本机 sidecar：绝不读 HTTP(S)_PROXY/ALL_PROXY。否则用户开了
+                # SOCKS 代理但没装 socksio 时，构造客户端就会 ImportError，服务起不来。
+                trust_env=False,
             )
         return self._client
 

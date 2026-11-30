@@ -65,7 +65,9 @@ class ApiClient:
             headers = {'Accept': 'application/json'}
             if self._token:
                 headers['Authorization'] = f'Bearer {self._token}'
-            self._client = httpx.Client(base_url=self._base_url, timeout=self._timeout, headers=headers)
+            self._client = httpx.Client(
+                base_url=self._base_url, timeout=self._timeout, headers=headers, trust_env=False
+            )
         return self._client
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:

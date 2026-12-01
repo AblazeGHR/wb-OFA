@@ -333,7 +333,7 @@ export function AccountCard({
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               近期到期
             </span>
-            {packages.length > 2 ? (
+            {packages.length > 0 ? (
               <button
                 type="button"
                 onClick={() => setPackagesOpen(true)}

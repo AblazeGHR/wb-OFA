@@ -12,6 +12,20 @@ WorkBuddy / CodeBuddy One-For-All：把本机账号切换、账号池、OpenAI/A
 - [API 契约](docs/API_CONTRACT.md)
 - [数据库 Schema](docs/DB_SCHEMA.md)
 
+## 参考项目
+
+OFA 的协议细节、交互取舍与部分实现思路参考了这些仓库（许可证与具体文件见
+[NOTICE.md](NOTICE.md)）：
+
+- **workbuddy-manager** — 腾讯扫码登录、积分解析、网关错误体与协议分流。
+- **workbuddy-switch / wb-switch-core** — 五端切号、客户端探测、会话复制/关联；
+  `wb-switch-core` 已整包 vendor 到 `sidecar/vendor`，运行与构建不再依赖同级工作树。
+- **HanawaBanana/workbuddy2api** — 上游 chat 端点、请求头/会话头、token 刷新与账号池冷却。
+- **codebuddy2api** — Responses / Anthropic 到 chat 的字段映射；刻意规避其响应缓冲等缺陷。
+- **CangShui/workbuddy-gateway** — 仅参考 thinking 块回传的取舍方向，未复制代码。
+
+此外仅使用公开依赖（FastAPI、Uvicorn、httpx、Pydantic、segno 等），见 `NOTICE.md`。
+
 ## 当前能力（P0 + P1）
 
 - **账号**：国内/国际版扫码登录、独立账号库、DPAPI 加密凭据、实时积分与积分包到期、签到/活跃/保活、自动轮换（CLI）。

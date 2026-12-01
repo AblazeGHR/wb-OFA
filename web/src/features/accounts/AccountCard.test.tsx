@@ -175,8 +175,8 @@ describe('账号卡片 · 布局与积分包', () => {
     const row = screen.getByTestId('credit-package-0')
     expect(row).toHaveTextContent('长期有效')
     expect(row).toHaveAttribute('data-state', 'active')
-    // 只有 1 个包时不显示“查看全部”
-    expect(screen.queryByTestId('open-packages')).not.toBeInTheDocument()
+    // 只有 1 个包也允许查看全部（含已到期/已用完明细）
+    expect(screen.getByTestId('open-packages')).toBeInTheDocument()
   })
 
   it('积分未查询时显示未查询与刷新入口', async () => {

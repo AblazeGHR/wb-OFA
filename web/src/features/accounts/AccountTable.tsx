@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useNow } from '../../lib/clock'
 import { cn } from '../../lib/cn'
@@ -12,8 +12,9 @@ import {
 import type { Account } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
-import { IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
-import { statusTone } from './presentation'
+import { IconArrowRight, IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
+import { CreditPackagesDialog } from './CreditPackages'
+import { sortedCreditPackages, statusTone } from './presentation'
 import { useAccountJob } from '../jobs/useAccountJob'
 
 /** 表头与行共用同一套网格，改列宽只改这一处。 */
@@ -29,9 +30,10 @@ const COLUMNS = ['账号', '版本', '状态', '积分', '最近到期', '数据
 interface RowProps {
   account: Account
   onDelete: (account: Account) => void
+  onBrowsePackages: (account: Account) => void
 }
 
-function AccountTableRow({ account, onDelete }: RowProps) {
+function AccountTableRow({ account, onDelete, onBrowsePackages }: RowProps) {
   const now = useNow()
   const refresh = useAccountJob('credits')
   const checkin = useAccountJob('checkin')
@@ -72,9 +74,19 @@ function AccountTableRow({ account, onDelete }: RowProps) {
         <div className="truncate text-[13px] font-medium tabular-nums text-slate-700 dark:text-slate-200">
           {formatCreditAmount(credits?.remaining)}
         </div>
-        <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
-          {credits ? `${credits.packages?.length ?? 0} 个积分包` : '未查询'}
-        </div>
+        {credits ? (
+          <button
+            type="button"
+            data-testid={`open-packages-${account.id}`}
+            onClick={() => onBrowsePackages(account)}
+            className="inline-flex max-w-full items-center gap-0.5 truncate text-[10px] text-indigo-600 transition-colors hover:text-indigo-500 dark:text-indigo-300 dark:hover:text-indigo-200"
+          >
+            {credits.packages?.length ?? 0} 个积分包
+            <IconArrowRight className="h-3 w-3 shrink-0" />
+          </button>
+        ) : (
+          <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">未查询</div>
+        )}
       </div>
 
       <div role="cell" className="truncate tabular-nums text-slate-500 dark:text-slate-400">
@@ -183,6 +195,8 @@ export interface AccountTableProps {
 /** 表格视图；行数超过 100 时自动切到 @tanstack/react-virtual。 */
 export function AccountTable({ accounts, onDelete }: AccountTableProps) {
   const parentRef = useRef<HTMLDivElement>(null)
+  const [packagesAccount, setPackagesAccount] = useState<Account | null>(null)
+  const now = useNow()
   const virtualize = accounts.length > VIRTUALIZE_THRESHOLD
 
   const virtualizer = useVirtualizer({
@@ -217,18 +231,35 @@ export function AccountTable({ accounts, onDelete }: AccountTableProps) {
                     className="absolute inset-x-0 top-0"
                     style={{ height: virtualItem.size, transform: `translateY(${virtualItem.start}px)` }}
                   >
-                    <AccountTableRow account={account} onDelete={onDelete} />
+                    <AccountTableRow
+                      account={account}
+                      onDelete={onDelete}
+                      onBrowsePackages={setPackagesAccount}
+                    />
                   </div>
                 )
               })}
             </div>
           ) : (
             accounts.map((account) => (
-              <AccountTableRow key={account.id} account={account} onDelete={onDelete} />
+              <AccountTableRow
+                key={account.id}
+                account={account}
+                onDelete={onDelete}
+                onBrowsePackages={setPackagesAccount}
+              />
             ))
           )}
         </div>
       </div>
+
+      <CreditPackagesDialog
+        open={packagesAccount !== null}
+        onClose={() => setPackagesAccount(null)}
+        accountName={packagesAccount?.nickname || packagesAccount?.uidMasked || '未命名账号'}
+        packages={sortedCreditPackages(packagesAccount?.credits ?? null)}
+        nowMs={now}
+      />
     </div>
   )
 }

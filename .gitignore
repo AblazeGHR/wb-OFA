@@ -11,3 +11,5 @@ data/
 *.log
 .DS_Store
 .data-e2e*/
+build/
+release/

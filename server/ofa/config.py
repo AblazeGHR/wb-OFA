@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -42,9 +43,21 @@ DEFAULT_API_KEY_IPS_MAX_PER_KEY = 5000
 
 
 def default_sidecar_bin(repo_root: Path | None = None) -> Path:
-    """默认 sidecar 可执行文件：`<repo>/sidecar/target/release/ofa-sidecar[.exe]`。"""
+    """默认 sidecar 可执行文件。
+
+    开发仓库：`<repo>/sidecar/target/release/ofa-sidecar[.exe]`；
+    发布包：`<repo>/sidecar/ofa-sidecar[.exe]`（打包时复制到 exe 同级目录）。
+    """
     name = 'ofa-sidecar.exe' if os.name == 'nt' else 'ofa-sidecar'
-    return Path(repo_root or REPO_ROOT) / 'sidecar' / 'target' / 'release' / name
+    if getattr(sys, 'frozen', False):
+        beside_exe = Path(sys.executable).resolve().parent / 'sidecar' / name
+        if beside_exe.is_file():
+            return beside_exe
+    root = Path(repo_root or REPO_ROOT)
+    packaged = root / 'sidecar' / name
+    if packaged.is_file():
+        return packaged
+    return root / 'sidecar' / 'target' / 'release' / name
 
 # 扫码登录流程有效期（秒）。契约示例给出 5 分钟（22:00 → 22:05）。
 # 参考实现 workbuddy-manager 放宽到 900 秒以兼容「手机号 + 短信验证码」登录，
@@ -163,6 +176,10 @@ class Settings:
     @property
     def web_dist(self) -> Path:
         """前端构建产物目录；存在时由主服务静态托管。"""
+        if getattr(sys, 'frozen', False):
+            bundled = Path(getattr(sys, '_MEIPASS', '')) / 'web' / 'dist'
+            if bundled.is_dir():
+                return bundled
         return Path(self.repo_root) / 'web' / 'dist'
 
     @property

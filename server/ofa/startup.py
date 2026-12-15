@@ -201,13 +201,16 @@ class AutostartService:
         host = _safe_text(self.settings.host, '监听地址')
         log_file = _safe_text(paths.log, '日志路径')
         port = int(self.settings.port)
+        if getattr(sys, 'frozen', False):
+            launch = f'"{python}" serve --host "{host}" --port {port}'
+        else:
+            launch = f'"{python}" -m ofa.cli serve --host "{host}" --port {port}'
         return (
             '@echo off\r\n'
             f'set "OFA_DATA_DIR={data_dir}"\r\n'
             f'set "OFA_SIDECAR_BIN={sidecar}"\r\n'
             f'cd /d "{repo_root}"\r\n'
-            f'"{python}" -m ofa.cli serve --host "{host}" --port {port}'
-            f' >> "{log_file}" 2>&1\r\n'
+            f'{launch} >> "{log_file}" 2>&1\r\n'
         )
 
     def _vbs_content(self, paths: AutostartPaths) -> str:

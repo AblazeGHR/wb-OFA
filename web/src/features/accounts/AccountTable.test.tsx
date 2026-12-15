@@ -10,7 +10,7 @@ function renderTable() {
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <AccountTable accounts={mockAccounts()} onDelete={vi.fn()} />
+      <AccountTable accounts={mockAccounts()} onDelete={vi.fn()} onExport={vi.fn()} />
     </QueryClientProvider>,
   )
 }

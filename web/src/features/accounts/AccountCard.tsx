@@ -21,6 +21,7 @@ import { Dialog } from '../../app/ui/Dialog'
 import { useToast } from '../../app/ui/toast'
 import {
   IconArrowRight,
+  IconDownload,
   IconCheck,
   IconClock,
   IconMore,
@@ -51,6 +52,8 @@ export interface AccountCardProps {
   onDelete: (account: Account) => void
   /** 打开 SwitchDialog（可选复制会话/重启）。 */
   onSwitch: (account: Account) => void
+  /** 导出该账号完整凭据（含 token）。 */
+  onExport?: (account: Account) => void
 }
 
 function jobLine(job: Job | null, doneLabel: string, runningLabel: string): string | null {
@@ -110,6 +113,7 @@ export function AccountCard({
   onDirectSwitch,
   onDelete,
   onSwitch,
+  onExport,
 }: AccountCardProps) {
   const refresh = useAccountJob('credits')
   const checkin = useAccountJob('checkin')
@@ -275,6 +279,18 @@ export function AccountCard({
                 >
                   {account.checkedInToday ? '今日已签到' : '立即签到'}
                 </MenuItem>
+                {onExport ? (
+                  <MenuItem
+                    testId={`menu-export-${account.id}`}
+                    onClick={() => {
+                      closeMenu()
+                      onExport(account)
+                    }}
+                  >
+                    <IconDownload className="h-3.5 w-3.5" />
+                    导出此账号
+                  </MenuItem>
+                ) : null}
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <MenuItem
                   tone="danger"

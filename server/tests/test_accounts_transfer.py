@@ -1,6 +1,10 @@
 """账号导入/导出：默认元数据、secrets 确认门、dry-run、overwrite、上限与脱敏。"""
 from __future__ import annotations
 
+import base64
+import json
+import time
+
 from ofa.ids import iso_after
 
 
@@ -163,3 +167,98 @@ async def test_export_import_roundtrip(client, runtime, seed_account) -> None:
     assert response.json()['summary'] == {'create': 1, 'update': 0, 'skip': 0, 'invalid': 0}
     account_id = runtime.store.find_id_by_uid('cn', 'u-11111111')
     assert runtime.store.get_secrets(account_id)['access_token'] == 'tok-roundtrip-123456'
+
+async def test_export_single_account_filters_and_404(client, seed_account) -> None:
+    a = seed_account(uid='u-11111111', nickname='甲', access_token='tok-a-123456789')
+    b = seed_account(uid='u-22222222', nickname='乙', access_token='tok-b-123456789')
+
+    one = await client.get(
+        f'/api/accounts/export?accountId={a["id"]}&includeSecrets=true&confirm=true'
+    )
+    assert one.status_code == 200
+    accounts = one.json()['accounts']
+    assert len(accounts) == 1
+    assert accounts[0]['uid'] == 'u-11111111'
+    assert accounts[0]['secrets']['access_token'] == 'tok-a-123456789'
+    assert 'tok-b' not in one.text
+    assert b['id'] not in one.text
+
+    missing = await client.get('/api/accounts/export?accountId=acc_missing')
+    assert missing.status_code == 404
+    assert missing.json()['error']['code'] == 'account_not_found'
+
+
+def make_jwt(payload: dict) -> str:
+    enc = lambda obj: base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b'=').decode()  # noqa: E731
+    return f'{enc({"alg": "RS256", "typ": "JWT"})}.{enc(payload)}.sig'
+
+
+async def test_import_official_token_as_account(client, runtime) -> None:
+    token = make_jwt(
+        {
+            'sub': '29a5624e-aaaa-bbbb-cccc-1234567890ab',
+            'exp': int(time.time()) + 3600,
+            'iss': 'https://www.codebuddy.cn/auth/realms/copilot',
+            'nickname': 'Token 账号',
+            'email': 't@example.com',
+        }
+    )
+    response = await client.post('/api/accounts/token', json={'token': token})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['created'] is True
+    assert body['hasRefreshToken'] is False
+    assert body['account']['variant'] == 'cn'
+    assert body['account']['nickname'] == 'Token 账号'
+    assert token not in response.text
+    account_id = body['account']['id']
+    secrets = runtime.store.get_secrets(account_id)
+    assert secrets['access_token'] == token
+    assert secrets['refresh_token'] == ''
+    assert secrets['domain'] == 'www.codebuddy.cn'
+
+    # 再导入一次：同 uid 更新，不新增账号
+    response2 = await client.post('/api/accounts/token', json={'token': token, 'nickname': '改名'})
+    assert response2.status_code == 200
+    assert response2.json()['created'] is False
+    assert runtime.store.count() == 1
+
+
+async def test_import_token_preserves_existing_refresh_token(client, runtime, seed_account) -> None:
+    uid = 'u-preserve-refresh'
+    existing = seed_account(uid=uid, refresh_token='rt-keep-123456789', access_token='old-token-123456')
+    token = make_jwt(
+        {
+            'sub': uid,
+            'exp': int(time.time()) + 7200,
+            'iss': 'https://www.codebuddy.cn/auth/realms/copilot',
+        }
+    )
+    response = await client.post('/api/accounts/token', json={'token': token})
+    assert response.status_code == 200
+    assert response.json()['created'] is False
+    assert response.json()['hasRefreshToken'] is True
+    secrets = runtime.store.get_secrets(existing['id'])
+    assert secrets['access_token'] == token
+    assert secrets['refresh_token'] == 'rt-keep-123456789'
+
+
+async def test_import_token_rejects_bad_and_expired(client) -> None:
+    bad = await client.post('/api/accounts/token', json={'token': 'not-a-jwt-at-all'})
+    assert bad.status_code == 422
+    assert bad.json()['error']['code'] == 'invalid_token'
+    assert 'not-a-jwt' not in bad.text
+
+    expired = make_jwt(
+        {'sub': 'u-expired', 'exp': int(time.time()) - 10, 'iss': 'https://www.codebuddy.cn/auth/realms/copilot'}
+    )
+    response = await client.post('/api/accounts/token', json={'token': expired})
+    assert response.status_code == 422
+    assert response.json()['error']['code'] == 'token_expired'
+    assert expired not in response.text
+
+    unknown = make_jwt({'sub': 'u-unknown', 'exp': int(time.time()) + 3600, 'iss': 'https://example.com'})
+    response = await client.post('/api/accounts/token', json={'token': unknown})
+    assert response.status_code == 422
+    assert response.json()['error']['code'] == 'invalid_request'
+

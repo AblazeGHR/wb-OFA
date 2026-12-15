@@ -289,6 +289,16 @@ export function IconArrowRight(props: IconProps) {
   )
 }
 
+export function IconDownload(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 4v11" />
+      <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+      <path d="M5 19h14" />
+    </Svg>
+  )
+}
+
 export function IconMore(props: IconProps) {
   return (
     <Svg {...props}>

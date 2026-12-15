@@ -9,6 +9,7 @@ import { Button } from '../ui/Button'
 import { AccountsSkeleton } from '../ui/Skeleton'
 import { IconAlert, IconCheck, IconGrid, IconMonitor, IconPlus, IconQrCode, IconRefresh, IconTable } from '../ui/icons'
 import { AccountCard } from '../../features/accounts/AccountCard'
+import { ExportAccountsDialog, ImportAccountsDialog } from '../../features/accounts/AccountTransferDialogs'
 import { AccountTable } from '../../features/accounts/AccountTable'
 import { DeleteAccountDialog } from '../../features/accounts/DeleteAccountDialog'
 import { accountsQueryKey, useAccounts, useCheckinStatus } from '../../features/accounts/queries'
@@ -53,6 +54,9 @@ export default function AccountsPage() {
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null)
   const [accountToSwitch, setAccountToSwitch] = useState<Account | null>(null)
   const [switchOpen, setSwitchOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [exportAllOpen, setExportAllOpen] = useState(false)
+  const [exportAccount, setExportAccount] = useState<Account | null>(null)
   const refreshAll = useAccountJob('credits')
   const checkinAll = useAccountJob('checkin')
   const firstOpenRef = useRef(false)
@@ -224,6 +228,25 @@ export default function AccountsPage() {
             全部签到
           </Button>
 
+          <Button
+            variant="secondary"
+            onClick={() => setImportOpen(true)}
+            data-testid="import-accounts"
+            title="从导出文件导入，或粘贴官方 CODEBUDDY_AUTH_TOKEN"
+          >
+            导入
+          </Button>
+
+          <Button
+            variant="secondary"
+            onClick={() => setExportAllOpen(true)}
+            disabled={accounts.length === 0}
+            data-testid="export-all-accounts"
+            title="导出全部账号（含明文凭据）"
+          >
+            导出全部
+          </Button>
+
           <Button variant="primary" onClick={() => setLoginOpen(true)} data-testid="add-account">
             <IconPlus />
             添加账号
@@ -310,11 +333,16 @@ export default function AccountsPage() {
                 onDirectSwitch={handleDirectSwitch}
                 onDelete={setAccountToDelete}
                 onSwitch={setAccountToSwitch}
+                onExport={setExportAccount}
               />
             ))}
           </div>
         ) : (
-          <AccountTable accounts={viewAccounts} onDelete={setAccountToDelete} />
+          <AccountTable
+            accounts={viewAccounts}
+            onDelete={setAccountToDelete}
+            onExport={setExportAccount}
+          />
         )
       ) : null}
 
@@ -323,6 +351,20 @@ export default function AccountsPage() {
       </p>
 
       <LoginDialog open={loginOpen} onClose={() => setLoginOpen(false)} />
+      <ImportAccountsDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={() => void queryClient.invalidateQueries({ queryKey: accountsQueryKey })}
+      />
+      <ExportAccountsDialog
+        open={exportAllOpen}
+        onClose={() => setExportAllOpen(false)}
+      />
+      <ExportAccountsDialog
+        open={exportAccount !== null}
+        account={exportAccount}
+        onClose={() => setExportAccount(null)}
+      />
       <DeleteAccountDialog account={accountToDelete} onClose={() => setAccountToDelete(null)} />
       <SwitchDialog
         open={accountToSwitch !== null}

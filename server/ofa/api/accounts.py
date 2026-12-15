@@ -15,11 +15,17 @@ from ..models import (
     Account,
     AccountRenameRequest,
     AccountsImportRequest,
+    TokenAccountRequest,
     AccountsResponse,
     DeleteAccountResponse,
     JobAccepted,
 )
-from ..accounts.transfer import MAX_IMPORT_ACCOUNTS, AccountTransferService
+from ..accounts.transfer import (
+    MAX_IMPORT_ACCOUNTS,
+    AccountTransferService,
+    TokenAccountService,
+    TokenImportError,
+)
 from ..runtime import Runtime
 from .deps import get_runtime
 from .errors import ApiError
@@ -87,6 +93,7 @@ async def refresh_all_credits(runtime: Runtime = Depends(get_runtime)) -> JSONRe
 def export_accounts(
     includeSecrets: bool = False,  # noqa: N803 - 契约字段名
     confirm: bool = False,
+    accountId: str | None = None,  # noqa: N803 - 契约字段名
     runtime: Runtime = Depends(get_runtime),
 ) -> dict[str, Any]:
     """导出账号。默认仅元数据；带 secrets 必须 `confirm=true`（等同明文密码）。"""
@@ -96,7 +103,25 @@ def export_accounts(
             'confirm_required',
             '导出 secrets 等同明文密码，必须同时传 confirm=true；仅限本机保存',
         )
-    return AccountTransferService(runtime.store).export_accounts(include_secrets=includeSecrets)
+    if accountId and runtime.store.get_public(accountId) is None:
+        raise ApiError(404, 'account_not_found', '账号不存在')
+    return AccountTransferService(runtime.store).export_accounts(
+        include_secrets=includeSecrets, account_id=accountId
+    )
+
+
+@router.post('/token')
+def import_token_account(
+    payload: TokenAccountRequest,
+    runtime: Runtime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """把官方 CODEBUDDY_AUTH_TOKEN（JWT）直接保存为账号（仅 accessToken，无 refreshToken）。"""
+    try:
+        return TokenAccountService(runtime.store).import_token(
+            payload.token, variant=payload.variant, nickname=payload.nickname
+        )
+    except TokenImportError as exc:
+        raise ApiError(422, exc.code, exc.message) from None
 
 
 @router.post('/import')

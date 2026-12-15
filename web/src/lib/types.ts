@@ -85,6 +85,43 @@ export interface AccountsSnapshot {
   snapshotAt: string
 }
 
+
+export interface AccountExportItem {
+  variant: Variant
+  uid: string
+  nickname: string
+  tokenExpiresAt: string | null
+  secrets?: Record<string, unknown>
+}
+
+export interface AccountsExport {
+  version: number
+  exportedAt: string
+  accounts: AccountExportItem[]
+}
+
+export interface AccountImportResult {
+  index: number
+  variant: string
+  uidMasked: string
+  status: 'create' | 'update' | 'skip' | 'invalid'
+  reason: string
+  accountId: string | null
+}
+
+export interface AccountsImportResult {
+  dryRun: boolean
+  overwrite: boolean
+  results: AccountImportResult[]
+  summary: { create: number; update: number; skip: number; invalid: number }
+}
+
+export interface TokenAccountResponse {
+  account: Account
+  created: boolean
+  hasRefreshToken: boolean
+}
+
 export interface JobError {
   code: string
   message: string

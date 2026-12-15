@@ -1387,6 +1387,146 @@ function handlePutAutostart(body: unknown): MockResult {
   return { status: 200, body: structuredClone(state.autostart) }
 }
 
+function handleExportAccounts(url: URL): MockResult {
+  const includeSecrets = url.searchParams.get('includeSecrets') === 'true'
+  const confirm = url.searchParams.get('confirm') === 'true'
+  const accountId = url.searchParams.get('accountId') || ''
+  if (includeSecrets && !confirm) {
+    return { status: 400, body: errorBody('confirm_required', '导出凭据必须同时传 confirm=true') }
+  }
+  let accounts = state.accounts
+  if (accountId) {
+    accounts = accounts.filter((item) => item.id === accountId)
+    if (accounts.length === 0) {
+      return { status: 404, body: errorBody('account_not_found', '账号不存在') }
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      version: 1,
+      exportedAt: nowIso(),
+      accounts: accounts.map((account) => ({
+        variant: account.variant,
+        uid: `mock-uid-${account.id}`,
+        nickname: account.nickname,
+        tokenExpiresAt: account.tokenExpiresAt,
+        ...(includeSecrets
+          ? {
+              secrets: {
+                access_token: `mock-access-${account.id}`,
+                refresh_token: `mock-refresh-${account.id}`,
+                expires_at: account.tokenExpiresAt,
+                uid: `mock-uid-${account.id}`,
+                domain: '',
+              },
+            }
+          : {}),
+      })),
+    },
+  }
+}
+
+function handleImportAccounts(body: unknown): MockResult {
+  const payload = (body ?? {}) as { accounts?: unknown; dryRun?: unknown; overwrite?: unknown }
+  const items = Array.isArray(payload.accounts) ? payload.accounts : []
+  const dryRun = payload.dryRun !== false
+  const overwrite = payload.overwrite === true
+  const results: Array<Record<string, unknown>> = []
+  const summary = { create: 0, update: 0, skip: 0, invalid: 0 }
+  items.forEach((raw, index) => {
+    const item = (raw ?? {}) as Record<string, unknown>
+    const variant = item.variant
+    const secrets = item.secrets as Record<string, unknown> | undefined
+    const uid = typeof item.uid === 'string' ? item.uid : ''
+    if ((variant !== 'cn' && variant !== 'ai') || !uid || !secrets?.access_token) {
+      summary.invalid += 1
+      results.push({
+        index,
+        variant: typeof variant === 'string' ? variant : '',
+        uidMasked: uid ? `***${uid.slice(-4)}` : '',
+        status: 'invalid',
+        reason: '缺少 variant/uid/secrets.access_token',
+        accountId: null,
+      })
+      return
+    }
+    const exists = state.accounts.some((a) => a.uidMasked.endsWith(uid.slice(-4)))
+    if (exists && !overwrite) {
+      summary.skip += 1
+      results.push({
+        index,
+        variant,
+        uidMasked: `***${uid.slice(-4)}`,
+        status: 'skip',
+        reason: '账号已存在（overwrite=false）',
+        accountId: null,
+      })
+      return
+    }
+    const status = exists ? 'update' : 'create'
+    summary[status] += 1
+    if (!dryRun && status === 'create' && state.accounts[0]) {
+      const template = state.accounts[0]
+      const account = {
+        ...structuredClone(template),
+        id: `acc_mock_import_${state.accounts.length + 1}`,
+        variant: variant as Variant,
+        nickname: typeof item.nickname === 'string' && item.nickname ? item.nickname : uid.slice(-8),
+        uidMasked: `***${uid.slice(-4)}`,
+        status: 'active' as const,
+        credits: null,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      }
+      state.accounts = [...state.accounts, account]
+    }
+    results.push({
+      index,
+      variant,
+      uidMasked: `***${uid.slice(-4)}`,
+      status,
+      reason: '',
+      accountId: null,
+    })
+  })
+  return { status: 200, body: { dryRun, overwrite, results, summary } }
+}
+
+function handleTokenAccount(body: unknown): MockResult {
+  const payload = (body ?? {}) as { token?: unknown; variant?: unknown; nickname?: unknown }
+  const token = typeof payload.token === 'string' ? payload.token.trim() : ''
+  if (token.length < 10) {
+    return { status: 422, body: errorBody('invalid_token', '不是合法的 JWT') }
+  }
+  if (token.includes('expired')) {
+    return { status: 422, body: errorBody('token_expired', 'Token 已过期，请重新获取') }
+  }
+  const variant: Variant = payload.variant === 'ai' ? 'ai' : 'cn'
+  const nickname =
+    typeof payload.nickname === 'string' && payload.nickname.trim()
+      ? payload.nickname.trim()
+      : '官方 Token 账号'
+  const template = state.accounts[0]
+  const account = {
+    ...structuredClone(template),
+    id: `acc_mock_token_${state.accounts.length + 1}`,
+    variant,
+    nickname,
+    uidMasked: '***token',
+    status: 'active' as const,
+    credits: null,
+    tokenExpiresAt: nowIso(),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  }
+  state.accounts = [...state.accounts, account]
+  return {
+    status: 200,
+    body: { account, created: true, hasRefreshToken: false },
+  }
+}
+
 function handleRequest(request: MockRequest): MockResult {
   const url = new URL(request.path, 'http://mock.local')
   const path = url.pathname
@@ -1400,6 +1540,18 @@ function handleRequest(request: MockRequest): MockResult {
       sidecar: state.sidecarDown ? 'down' : 'ready',
     }
     return { status: 200, body }
+  }
+
+  if (path === '/api/accounts/export' && method === 'GET') {
+    return handleExportAccounts(url)
+  }
+
+  if (path === '/api/accounts/import' && method === 'POST') {
+    return handleImportAccounts(request.body)
+  }
+
+  if (path === '/api/accounts/token' && method === 'POST') {
+    return handleTokenAccount(request.body)
   }
 
   if (path === '/api/accounts' && method === 'GET') {

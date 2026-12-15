@@ -125,6 +125,14 @@ class AccountsImportRequest(BaseModel):
     overwrite: bool = False
 
 
+class TokenAccountRequest(BaseModel):
+    """官方 CODEBUDDY_AUTH_TOKEN（JWT）导入为账号；variant 缺省由 iss 推断。"""
+
+    token: str = Field(min_length=10)
+    variant: str | None = None
+    nickname: str | None = None
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str

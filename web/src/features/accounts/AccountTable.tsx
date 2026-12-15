@@ -12,7 +12,7 @@ import {
 import type { Account } from '../../lib/types'
 import { Badge } from '../../app/ui/Badge'
 import { Button } from '../../app/ui/Button'
-import { IconArrowRight, IconCheck, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
+import { IconArrowRight, IconCheck, IconDownload, IconRefresh, IconSpinner, IconTrash } from '../../app/ui/icons'
 import { CreditPackagesDialog } from './CreditPackages'
 import { sortedCreditPackages, statusTone } from './presentation'
 import { useAccountJob } from '../jobs/useAccountJob'
@@ -31,9 +31,10 @@ interface RowProps {
   account: Account
   onDelete: (account: Account) => void
   onBrowsePackages: (account: Account) => void
+  onExport: (account: Account) => void
 }
 
-function AccountTableRow({ account, onDelete, onBrowsePackages }: RowProps) {
+function AccountTableRow({ account, onDelete, onBrowsePackages, onExport }: RowProps) {
   const now = useNow()
   const refresh = useAccountJob('credits')
   const checkin = useAccountJob('checkin')
@@ -158,6 +159,16 @@ function AccountTableRow({ account, onDelete, onBrowsePackages }: RowProps) {
         <Button
           size="sm"
           variant="ghost"
+          aria-label={`导出 ${account.nickname || account.id} 的凭据`}
+          title="导出凭据"
+          data-testid={`export-account-${account.id}`}
+          onClick={() => onExport(account)}
+        >
+          <IconDownload />
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
           aria-label={`删除 ${account.nickname || account.id}`}
           title="删除账号"
           onClick={() => onDelete(account)}
@@ -190,10 +201,11 @@ function TableHeader() {
 export interface AccountTableProps {
   accounts: Account[]
   onDelete: (account: Account) => void
+  onExport: (account: Account) => void
 }
 
 /** 表格视图；行数超过 100 时自动切到 @tanstack/react-virtual。 */
-export function AccountTable({ accounts, onDelete }: AccountTableProps) {
+export function AccountTable({ accounts, onDelete, onExport }: AccountTableProps) {
   const parentRef = useRef<HTMLDivElement>(null)
   const [packagesAccount, setPackagesAccount] = useState<Account | null>(null)
   const now = useNow()
@@ -235,6 +247,7 @@ export function AccountTable({ accounts, onDelete }: AccountTableProps) {
                       account={account}
                       onDelete={onDelete}
                       onBrowsePackages={setPackagesAccount}
+                      onExport={onExport}
                     />
                   </div>
                 )
@@ -247,6 +260,7 @@ export function AccountTable({ accounts, onDelete }: AccountTableProps) {
                 account={account}
                 onDelete={onDelete}
                 onBrowsePackages={setPackagesAccount}
+                onExport={onExport}
               />
             ))
           )}

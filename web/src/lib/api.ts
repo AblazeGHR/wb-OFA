@@ -2,6 +2,10 @@ import { isMockEnabled, handleMockRequest } from './mock'
 import type {
   Account,
   AccountsSnapshot,
+  AccountsExport,
+  AccountsImportResult,
+  AccountExportItem,
+  TokenAccountResponse,
   ApiErrorBody,
   CheckinLogsResponse,
   AutostartPatch,
@@ -206,6 +210,38 @@ export const api = {
   /** DELETE /api/accounts/{id} */
   async deleteAccount(id: string): Promise<void> {
     await request<null>(accountPath(id), { method: 'DELETE' })
+  },
+
+  /** GET /api/accounts/export —— 导出全部或单个账号；带 secrets 需要 confirm=true。 */
+  exportAccounts(params: {
+    accountId?: string
+    includeSecrets?: boolean
+    confirm?: boolean
+  }): Promise<AccountsExport> {
+    const query = toQueryString({
+      accountId: params.accountId,
+      includeSecrets: params.includeSecrets ? 'true' : 'false',
+      confirm: params.confirm ? 'true' : 'false',
+    })
+    return request<AccountsExport>(`/api/accounts/export${query}`)
+  },
+
+  /** POST /api/accounts/import —— 默认 dry-run；apply 时写库。 */
+  importAccounts(payload: {
+    accounts: AccountExportItem[] | unknown[]
+    dryRun: boolean
+    overwrite?: boolean
+  }): Promise<AccountsImportResult> {
+    return request<AccountsImportResult>('/api/accounts/import', { method: 'POST', body: payload })
+  },
+
+  /** POST /api/accounts/token —— 官方 CODEBUDDY_AUTH_TOKEN（JWT）直接落成账号。 */
+  createTokenAccount(payload: {
+    token: string
+    variant?: Variant
+    nickname?: string
+  }): Promise<TokenAccountResponse> {
+    return request<TokenAccountResponse>('/api/accounts/token', { method: 'POST', body: payload })
   },
 
   /** POST /api/auth/login/start —— 同一 variant 已存在活跃 flow 时后端返回既有 flow。 */

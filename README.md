@@ -76,6 +76,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Open  # 启动
 ```
 
 - 构建、启动/停止、数据目录、升级、卸载、端口与安全：见 [README-RUN.md](README-RUN.md)。
+- 一键安装 Release（无需 Python/Node/Rust）：运行 `powershell -ExecutionPolicy Bypass -File scriptsuild-release.ps1`，产物为 `release\OFA-<版本>-win64.zip`；解压后双击 `install.cmd`，说明见 `packaging/README-RELEASE.md`。
 - Rust 依赖 `wb-switch-core`（MIT）已 vendor 进 `sidecar/vendor`，构建与运行都不再需要
   同级的 `workbuddy-switch` 工作树；来源与同步方式见 [NOTICE.md](NOTICE.md)、
   `sidecar/vendor/wb-switch-core/VENDOR.md`。
